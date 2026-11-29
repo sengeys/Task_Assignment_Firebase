@@ -1,6 +1,8 @@
 // ចំណុចចាប់ផ្តើមនៃ App
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:task_assignment/firebase_options.dart';
 import 'screens/notification_inbox_screen.dart';
 import 'services/notification_service.dart';
 import 'state/app_state.dart';
@@ -20,6 +22,9 @@ Future<void> main() async {
     },
   );
   await NotificationService.instance.rescheduleAll();
+
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
   runApp(
     ChangeNotifierProvider<AppState>(
       create: (_) {

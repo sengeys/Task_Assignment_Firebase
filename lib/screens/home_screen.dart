@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:task_assignment/screens/firestore_test_screen.dart';
 
 import '../core/khmer.dart';
 import '../data/db.dart';
@@ -414,6 +415,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
               ]
             : [
+                IconButton(
+                  icon: const Icon(Icons.medication_liquid_outlined),
+                  tooltip: 'Test Firebase',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const FirestoreTestScreen()),
+                  ),
+                ),
                 IconButton(
                   icon: const Icon(Icons.bookmark_add_outlined),
                   tooltip: 'មើល និងបង្កើតគំរូបុណ្យ',
