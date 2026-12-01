@@ -2,7 +2,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 
 import '../core/khmer.dart';
@@ -59,6 +58,7 @@ class _StatsScreenState extends State<StatsScreen> {
   List<_ChartPoint> chartData = [];
   int taskCount = 0;
   bool loading = true;
+  AppState? _listenedState;
 
   int _countFor(Map<String, dynamic> row) {
     return switch (participationFilter) {
@@ -108,6 +108,25 @@ class _StatsScreenState extends State<StatsScreen> {
     super.initState();
     _load();
   }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = context.read<AppState>();
+    if (_listenedState != state) {
+      _listenedState?.removeListener(_onAppStateChanged);
+      _listenedState = state;
+      state.addListener(_onAppStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _listenedState?.removeListener(_onAppStateChanged);
+    super.dispose();
+  }
+
+  void _onAppStateChanged() => _load();
 
   (String?, String?) get range {
     final f = DateFormat('yyyy-MM-dd');
@@ -160,67 +179,107 @@ class _StatsScreenState extends State<StatsScreen> {
   Future<void> _load() async {
     setState(() => loading = true);
     final r = range;
-    final db = await Db.instance;
-    final data = await db.rawQuery(
-        'WITH participation AS ('
-        'SELECT history_id, staff_id, COALESCE(direct, 0) AS direct, '
-        '0 AS sermon, 0 AS precept '
-        'FROM task_staff '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 1 AS sermon, '
-        '0 AS precept FROM task_preachers '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 0 AS sermon, '
-        '1 AS precept FROM task_precept_givers'
-        '), attendance AS ('
-        'SELECT history_id, staff_id, MAX(direct) AS direct, '
-        'MAX(sermon) AS sermon, MAX(precept) AS precept '
-        'FROM participation GROUP BY history_id, staff_id'
-        ') '
-        'SELECT s.id, s.name, s.role, s.age, COUNT(h.id) AS c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.direct = 1 '
-        'THEN 1 ELSE 0 END) AS direct_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.direct = 0 '
-        'THEN 1 ELSE 0 END) AS indirect_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.sermon = 1 '
-        'THEN 1 ELSE 0 END) AS sermon_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.precept = 1 '
-        'THEN 1 ELSE 0 END) AS precept_c FROM staff s '
-        'LEFT JOIN attendance a ON a.staff_id = s.id '
-        'LEFT JOIN task_history h ON h.id = a.history_id '
-        'AND h.task_date IS NOT NULL '
-        'AND (? IS NULL OR h.task_date BETWEEN ? AND ?) '
-        'GROUP BY s.id',
-        [r.$1, r.$1, r.$2]);
-    final t = await db.rawQuery(
-        'SELECT COUNT(*) AS c FROM task_history '
-        'WHERE task_date IS NOT NULL '
-        'AND (? IS NULL OR task_date BETWEEN ? AND ?)',
-        [r.$1, r.$1, r.$2]);
-    final chart = await _loadChartData(db, r);
+    final staff = await Db.all('staff');
+    final histories = (await Db.all('task_history'))
+        .where((record) => _withinRange(record['task_date'], r))
+        .toList();
+    final attendance = await _attendanceRecords();
+    final historiesById = {
+      for (final record in histories) record['id']: record,
+    };
+    final data = <Map<String, dynamic>>[];
+    for (final person in staff) {
+      final personAttendance = attendance.where((record) =>
+          record['staff_id'] == person['id'] &&
+          historiesById.containsKey(record['history_id']));
+      final counts = {
+        'c': 0,
+        'direct_c': 0,
+        'indirect_c': 0,
+        'sermon_c': 0,
+        'precept_c': 0,
+      };
+      for (final record in personAttendance) {
+        counts['c'] = counts['c']! + 1;
+        if (record['direct'] == 1) {
+          counts['direct_c'] = counts['direct_c']! + 1;
+        } else {
+          counts['indirect_c'] = counts['indirect_c']! + 1;
+        }
+        if (record['sermon'] == 1) {
+          counts['sermon_c'] = counts['sermon_c']! + 1;
+        }
+        if (record['precept'] == 1) {
+          counts['precept_c'] = counts['precept_c']! + 1;
+        }
+      }
+      data.add({
+        'id': person['id'],
+        'name': person['name'],
+        'role': person['role'],
+        'age': person['age'],
+        ...counts,
+      });
+    }
+    final chart = _loadChartData(histories);
     if (!mounted) return;
     setState(() {
       rows = data;
-      taskCount = Sqflite.firstIntValue(t) ?? 0;
+      taskCount = histories.length;
       chartData = chart;
       loading = false;
     });
   }
 
-  Future<List<_ChartPoint>> _loadChartData(
-      Database db, (String?, String?) dateRange) async {
+  bool _withinRange(Object? value, (String?, String?) dateRange) {
+    if (value == null) return false;
+    final taskDate = value.toString();
+    return dateRange.$1 == null ||
+        (taskDate.compareTo(dateRange.$1!) >= 0 &&
+            taskDate.compareTo(dateRange.$2!) <= 0);
+  }
+
+  Future<List<Map<String, dynamic>>> _attendanceRecords() async {
+    final merged = <String, Map<String, dynamic>>{};
+    for (final entry in [
+      for (final record in await Db.all('task_staff')) (record, 'direct'),
+      for (final record in await Db.all('task_preachers')) (record, 'sermon'),
+      for (final record in await Db.all('task_precept_givers'))
+        (record, 'precept'),
+    ]) {
+      final record = entry.$1;
+      final staffId = record['staff_id'];
+      if (staffId is! int) continue;
+      final historyId = record['history_id'];
+      final key = '$historyId:$staffId';
+      final attendance = merged.putIfAbsent(
+        key,
+        () => {
+          'history_id': historyId,
+          'staff_id': staffId,
+          'staff_name': record['staff_name'],
+          'direct': 0,
+          'sermon': 0,
+          'precept': 0,
+        },
+      );
+      attendance[entry.$2] = 1;
+    }
+    return merged.values.toList();
+  }
+
+  List<_ChartPoint> _loadChartData(
+    List<Map<String, dynamic>> histories,
+  ) {
     final counts = <int, int>{};
     switch (period) {
       case StatPeriod.day:
-        final date = DateFormat('yyyy-MM-dd').format(anchor);
-        final data = await db.rawQuery(
-          'SELECT CAST(start_min / 60 AS INTEGER) AS bucket, COUNT(*) AS c '
-          'FROM task_history WHERE task_date = ? AND start_min IS NOT NULL '
-          'GROUP BY bucket',
-          [date],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final minute = record['start_min'];
+          if (minute is int) {
+            final hour = minute ~/ 60;
+            counts[hour] = (counts[hour] ?? 0) + 1;
+          }
         }
         return List.generate(
           24,
@@ -230,14 +289,13 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.month:
-        final data = await db.rawQuery(
-          'SELECT CAST(substr(task_date, 9, 2) AS INTEGER) AS bucket, '
-          'COUNT(*) AS c FROM task_history '
-          'WHERE task_date BETWEEN ? AND ? GROUP BY bucket',
-          [dateRange.$1, dateRange.$2],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final taskDate = DateTime.tryParse(
+            (record['task_date'] ?? '').toString(),
+          );
+          if (taskDate != null) {
+            counts[taskDate.day] = (counts[taskDate.day] ?? 0) + 1;
+          }
         }
         final days = DateTime(anchor.year, anchor.month + 1, 0).day;
         return List.generate(
@@ -248,14 +306,13 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.year:
-        final data = await db.rawQuery(
-          'SELECT CAST(substr(task_date, 6, 2) AS INTEGER) AS bucket, '
-          'COUNT(*) AS c FROM task_history '
-          'WHERE task_date BETWEEN ? AND ? GROUP BY bucket',
-          [dateRange.$1, dateRange.$2],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final taskDate = DateTime.tryParse(
+            (record['task_date'] ?? '').toString(),
+          );
+          if (taskDate != null) {
+            counts[taskDate.month] = (counts[taskDate.month] ?? 0) + 1;
+          }
         }
         return List.generate(
           12,
@@ -265,17 +322,20 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.all:
-        final data = await db.rawQuery(
-          'SELECT substr(task_date, 1, 7) AS bucket, COUNT(*) AS c '
-          'FROM task_history WHERE task_date IS NOT NULL '
-          'GROUP BY bucket ORDER BY bucket',
-        );
-        if (data.isEmpty) return [];
-        final first = DateTime.parse('${data.first['bucket']}-01');
-        final last = DateTime.parse('${data.last['bucket']}-01');
-        for (final row in data) {
-          final date = DateTime.parse('${row['bucket']}-01');
-          counts[date.year * 12 + date.month] = row['c'] as int;
+        if (histories.isEmpty) return [];
+        final dates = histories
+            .map((record) => DateTime.tryParse(
+                  (record['task_date'] ?? '').toString(),
+                ))
+            .whereType<DateTime>()
+            .toList()
+          ..sort();
+        if (dates.isEmpty) return [];
+        final first = DateTime(dates.first.year, dates.first.month);
+        final last = DateTime(dates.last.year, dates.last.month);
+        for (final date in dates) {
+          final key = date.year * 12 + date.month;
+          counts[key] = (counts[key] ?? 0) + 1;
         }
         final monthCount =
             (last.year - first.year) * 12 + last.month - first.month + 1;
@@ -294,44 +354,42 @@ class _StatsScreenState extends State<StatsScreen> {
 
   Future<void> _showDetail(Map<String, dynamic> row) async {
     final r = range;
-    final db = await Db.instance;
-    final d = await db.rawQuery(
-        'WITH participation AS ('
-        'SELECT history_id, staff_id, COALESCE(direct, 0) AS direct, '
-        '0 AS sermon, 0 AS precept '
-        'FROM task_staff '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 1 AS sermon, '
-        '0 AS precept FROM task_preachers '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 0 AS sermon, '
-        '1 AS precept FROM task_precept_givers'
-        '), attendance AS ('
-        'SELECT history_id, staff_id, MAX(direct) AS direct, '
-        'MAX(sermon) AS sermon, MAX(precept) AS precept '
-        'FROM participation GROUP BY history_id, staff_id'
-        ') '
-        'SELECT h.title, h.place, h.task_date, h.start_min, h.end_min, '
-        'a.direct, a.sermon, a.precept '
-        'FROM attendance a '
-        'JOIN task_history h ON h.id = a.history_id '
-        'WHERE a.staff_id = ? AND h.task_date IS NOT NULL '
-        'AND (? IS NULL OR h.task_date BETWEEN ? AND ?) '
-        'AND CASE ? '
-        "WHEN 'all' THEN 1 "
-        "WHEN 'direct' THEN a.direct "
-        "WHEN 'indirect' THEN 1 - a.direct "
-        "WHEN 'sermon' THEN a.sermon "
-        "WHEN 'precepts' THEN a.precept "
-        'END = 1 '
-        'ORDER BY h.task_date DESC, h.start_min DESC',
-        [
-          row['id'],
-          r.$1,
-          r.$1,
-          r.$2,
-          participationFilter.name,
-        ]);
+    final histories = {
+      for (final record in await Db.all('task_history')) record['id']: record,
+    };
+    final d = (await _attendanceRecords()).where((record) {
+      if (record['staff_id'] != row['id']) return false;
+      final history = histories[record['history_id']];
+      if (history == null || !_withinRange(history['task_date'], r)) {
+        return false;
+      }
+      return switch (participationFilter) {
+        StatParticipation.all => true,
+        StatParticipation.direct => record['direct'] == 1,
+        StatParticipation.indirect => record['direct'] == 0,
+        StatParticipation.sermon => record['sermon'] == 1,
+        StatParticipation.precepts => record['precept'] == 1,
+      };
+    }).map((record) {
+      final history = histories[record['history_id']]!;
+      return {
+        'title': history['title'],
+        'place': history['place'],
+        'task_date': history['task_date'],
+        'start_min': history['start_min'],
+        'end_min': history['end_min'],
+        'direct': record['direct'],
+        'sermon': record['sermon'],
+        'precept': record['precept'],
+      };
+    }).toList()
+      ..sort((a, b) {
+        final dateComparison = (b['task_date'] ?? '').toString().compareTo(
+              (a['task_date'] ?? '').toString(),
+            );
+        if (dateComparison != 0) return dateComparison;
+        return -_compareOptionalMinutes(a['start_min'], b['start_min']);
+      });
     if (!mounted) return;
     String time(Map<String, dynamic> x) {
       final a = x['start_min'], b = x['end_min'];
@@ -381,6 +439,12 @@ class _StatsScreenState extends State<StatsScreen> {
         ),
       ),
     );
+  }
+
+  int _compareOptionalMinutes(Object? left, Object? right) {
+    if (left is! int) return right is! int ? 0 : 1;
+    if (right is! int) return -1;
+    return left.compareTo(right);
   }
 
   @override

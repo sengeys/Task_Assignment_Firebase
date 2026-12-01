@@ -1,290 +1,374 @@
-// SQLite Database (តារាង staff, leaders, places, templates, task_history, task_staff)
-import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart';
+import 'dart:async';
+import 'dart:math';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/vassa.dart';
+import 'legacy_db.dart';
 
 class Db {
-  static Database? _db;
+  static final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  static final Random _random = Random.secure();
+  static final StreamController<Object> _writeErrors =
+      StreamController<Object>.broadcast();
+  static const _legacyImportKey = 'firebase_legacy_imported_';
+  static const _authorizationKey = 'firebase_authorized_';
   static const _lastVassaUpdateKey = 'last_vassa_update_year';
-  static Future<Database> get instance async => _db ??= await _open();
+  static int _lastIdSecond = 0;
+  static int _idSequence = 0;
+  static int _idOffset = _random.nextInt(1000000);
 
-  static Future<Database> _open() async {
-    final path = p.join(await getDatabasesPath(), 'task_assign.db');
-    return openDatabase(path, version: 14, onUpgrade: (d, oldV, newV) async {
-      if (oldV < 5) {
-        await d.execute('ALTER TABLE templates ADD COLUMN note TEXT');
+  static Stream<Object> get writeErrors => _writeErrors.stream;
+
+  static void reportError(Object error) => _writeErrors.add(error);
+
+  static CollectionReference<Map<String, dynamic>> _collection(String table) =>
+      _firestore.collection(table);
+
+  static String _documentId(Object? id) => id.toString();
+
+  static int _newId() {
+    final second = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (second != _lastIdSecond) {
+      _lastIdSecond = second;
+      _idSequence = 0;
+      _idOffset = _random.nextInt(1000000);
+    }
+    return second * 1000000 + ((_idOffset + _idSequence++) % 1000000);
+  }
+
+  static void _trackWrite(Future<void> write) {
+    unawaited(write.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {
+        _writeErrors.add(error);
+      },
+    ));
+  }
+
+  static Future<void> _commitOperations(
+    List<void Function(WriteBatch)> operations,
+  ) async {
+    for (var start = 0; start < operations.length; start += 450) {
+      final batch = _firestore.batch();
+      for (final operation in operations.skip(start).take(450)) {
+        operation(batch);
       }
-      if (oldV < 4) {
-        await d.execute('ALTER TABLE task_history ADD COLUMN note TEXT');
+      _trackWrite(batch.commit());
+    }
+  }
+
+  static Future<void> initializeForUser(String userId) async {
+    final preferences = SharedPreferencesAsync();
+    final authorizationKey = '$_authorizationKey$userId';
+    if (await preferences.getBool(authorizationKey) != true) {
+      final authorization = await _collection('authorized_users')
+          .doc(userId)
+          .get(const GetOptions(source: Source.server));
+      if (authorization.data()?['enabled'] != true) {
+        await FirebaseAuth.instance.signOut();
+        throw StateError(
+          'This account has not been authorized to access this database.',
+        );
       }
-      if (oldV < 3) {
-        await d.execute('ALTER TABLE staff ADD COLUMN age INTEGER');
+      await preferences.setBool(authorizationKey, true);
+    }
+
+    final key = '$_legacyImportKey$userId';
+    if (await preferences.getBool(key) == true) return;
+
+    final legacyData = await LegacyDb.readExisting();
+    if (legacyData == null) {
+      await preferences.setBool(key, true);
+      return;
+    }
+
+    for (final entry in legacyData.entries) {
+      final collection = _collection(entry.key);
+      final cloudRecords = await collection.get(
+        const GetOptions(source: Source.server),
+      );
+      final existingIds = cloudRecords.docs.map((doc) => doc.id).toSet();
+      final missingRecords = entry.value
+          .where((record) => !existingIds.contains(_documentId(record['id'])))
+          .toList();
+
+      for (var start = 0; start < missingRecords.length; start += 450) {
+        final batch = _firestore.batch();
+        for (final record in missingRecords.skip(start).take(450)) {
+          final data = Map<String, dynamic>.from(record);
+          final id = data['id'];
+          batch.set(collection.doc(_documentId(id)), data);
+        }
+        await batch.commit();
       }
-      if (oldV < 2) {
-        await d
-            .execute('ALTER TABLE task_history ADD COLUMN start_min INTEGER');
-        await d.execute('ALTER TABLE task_history ADD COLUMN end_min INTEGER');
-        await _createTaskStaff(d);
-        // បម្លែងប្រវត្តិចាស់ ឱ្យចូលក្នុងស្ថិតិ (មិនមានម៉ោង ដូច្នេះមិនយកមកពិនិត្យការជាន់ពេល)
-        final rows = await d.query('task_history');
-        for (final h in rows) {
-          final names = (h['staff_names'] ?? '')
-              .toString()
-              .split(', ')
-              .where((e) => e.isNotEmpty);
-          for (final n in names) {
-            final m = await d.query('staff',
-                where: 'name = ?', whereArgs: [n], limit: 1);
-            await d.insert('task_staff', {
-              'history_id': h['id'],
-              'staff_id': m.isEmpty ? null : m.first['id'],
-              'staff_name': n,
-              'task_date': h['task_date'],
-            });
-          }
+    }
+
+    await preferences.setBool(key, true);
+  }
+
+  static Future<List<Map<String, dynamic>>> all(
+    String table, {
+    String? orderBy,
+  }) async {
+    final snapshot = await _collection(table).get();
+    return _decodeRecords(snapshot, orderBy: orderBy);
+  }
+
+  static Stream<List<Map<String, dynamic>>> watchAll(String table) =>
+      _collection(table).snapshots().map(_decodeRecords);
+
+  static List<Map<String, dynamic>> _decodeRecords(
+    QuerySnapshot<Map<String, dynamic>> snapshot, {
+    String? orderBy,
+  }) {
+    final records = snapshot.docs.map((document) {
+      final data = document.data();
+      data['id'] ??= int.tryParse(document.id) ?? document.id;
+      return data;
+    }).toList();
+    final ordering = (orderBy ?? 'id')
+        .split(',')
+        .map((part) => part.trim().split(RegExp(r'\s+')))
+        .toList();
+    records.sort((a, b) {
+      for (final part in ordering) {
+        final field = part.first;
+        final descending = part.length > 1 && part[1].toUpperCase() == 'DESC';
+        final comparison = _compareValues(a[field], b[field]);
+        if (comparison != 0) return descending ? -comparison : comparison;
+      }
+      return 0;
+    });
+    return records;
+  }
+
+  static int _compareValues(Object? left, Object? right) {
+    if (left == null) return right == null ? 0 : 1;
+    if (right == null) return -1;
+    if (left is num && right is num) return left.compareTo(right);
+    return left.toString().compareTo(right.toString());
+  }
+
+  static Future<Map<String, dynamic>?> get(String table, Object id) async {
+    final document = await _collection(table).doc(_documentId(id)).get();
+    if (!document.exists) return null;
+    final data = document.data()!;
+    data['id'] ??= int.tryParse(document.id) ?? document.id;
+    return data;
+  }
+
+  static Future<int> insert(String table, Map<String, Object?> values) async {
+    final id = _newId();
+    _trackWrite(_collection(table).doc('$id').set({...values, 'id': id}));
+    return id;
+  }
+
+  static Future<void> update(
+    String table,
+    int id,
+    Map<String, Object?> values,
+  ) async {
+    _trackWrite(
+      _collection(table).doc('$id').set(
+        {...values, 'id': id},
+        SetOptions(merge: true),
+      ),
+    );
+  }
+
+  static Future<void> updateWhere(
+    String table,
+    bool Function(Map<String, dynamic>) predicate,
+    Map<String, Object?> values,
+  ) async {
+    final records = (await all(table)).where(predicate);
+    final operations = <void Function(WriteBatch)>[];
+    for (final record in records) {
+      final id = record['id'];
+      operations.add((batch) => batch.set(
+            _collection(table).doc(_documentId(id)),
+            {...values, 'id': id},
+            SetOptions(merge: true),
+          ));
+    }
+    await _commitOperations(operations);
+  }
+
+  static Future<void> delete(String table, int id) async {
+    _trackWrite(_collection(table).doc('$id').delete());
+  }
+
+  static Future<void> deleteMany(String table, Iterable<int> ids) async {
+    final operations = ids
+        .map<void Function(WriteBatch)>(
+          (id) => (batch) => batch.delete(_collection(table).doc('$id')),
+        )
+        .toList();
+    await _commitOperations(operations);
+  }
+
+  static Future<void> deleteHistory(int id) => deleteHistories([id]);
+
+  static Future<void> deleteHistories(Iterable<int> ids) async {
+    final historyIds = ids.toSet();
+    final operations = <void Function(WriteBatch)>[];
+    for (final table in [
+      'task_staff',
+      'task_preachers',
+      'task_precept_givers',
+      'task_history',
+    ]) {
+      final records = await all(table);
+      for (final record in records) {
+        final shouldDelete = table == 'task_history'
+            ? historyIds.contains(record['id'])
+            : historyIds.contains(record['history_id']);
+        if (shouldDelete) {
+          operations.add((batch) => batch.delete(
+                _collection(table).doc(_documentId(record['id'])),
+              ));
         }
       }
-      if (oldV >= 2 && oldV < 6) {
-        await d.execute(
-            'ALTER TABLE task_staff ADD COLUMN direct INTEGER NOT NULL DEFAULT 0');
-      }
-      if (oldV < 7) {
-        await d.execute(
-            'ALTER TABLE templates ADD COLUMN is_temporary INTEGER NOT NULL DEFAULT 0');
-        await d.execute(
-            'ALTER TABLE templates ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
-      }
-      if (oldV < 8) {
-        await d.execute('ALTER TABLE templates ADD COLUMN task_date TEXT');
-      }
-      if (oldV < 9) {
-        await d.execute(
-            "ALTER TABLE staff ADD COLUMN status TEXT NOT NULL DEFAULT 'នៅវត្ត'");
-        await d.execute(
-            "ALTER TABLE leaders ADD COLUMN status TEXT NOT NULL DEFAULT 'អាចធ្វើបាន'");
-      }
-      if (oldV < 10) {
-        await d
-            .execute('ALTER TABLE task_history ADD COLUMN leader_id INTEGER');
-        await _createTaskPreachers(d);
-      }
-      if (oldV < 11) {
-        await d.execute(
-            'ALTER TABLE task_history ADD COLUMN preach_dharma INTEGER NOT NULL DEFAULT 0');
-        await d.execute(
-            "ALTER TABLE task_history ADD COLUMN precepts_type TEXT NOT NULL DEFAULT ''");
-        await d.execute('UPDATE task_history SET preach_dharma = 1 WHERE id IN '
-            '(SELECT history_id FROM task_preachers)');
-      }
-      if (oldV < 12) {
-        await _createTaskPreceptGivers(d);
-        await d.execute(
-          'INSERT OR IGNORE INTO task_precept_givers '
-          '(history_id, staff_id, staff_name) '
-          'SELECT p.history_id, p.staff_id, p.staff_name FROM task_preachers p '
-          'JOIN task_history h ON h.id = p.history_id '
-          "WHERE h.precepts_type != ''",
-        );
-      }
-      if (oldV < 13) {
-        await d.execute('ALTER TABLE staff ADD COLUMN ordination_date TEXT');
-        await d.execute(
-          'CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-        );
-      }
-      if (oldV < 14) {
-        await d.execute(
-            'ALTER TABLE templates ADD COLUMN reminder_preset_id TEXT');
-        await d.execute(
-            'ALTER TABLE task_history ADD COLUMN reminder_preset_id TEXT');
-        await d.execute(
-          "UPDATE templates SET reminder_preset_id = 'evening' "
-          'WHERE is_temporary = 1 AND archived = 0',
-        );
-      }
-    }, onCreate: (d, v) async {
-      await d.execute('CREATE TABLE staff('
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, role TEXT, phone TEXT, age INTEGER, ordination_date TEXT, '
-          "status TEXT NOT NULL DEFAULT 'នៅវត្ត')");
-      await d.execute(
-        'CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-      );
-      await d.execute('CREATE TABLE leaders('
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, '
-          "status TEXT NOT NULL DEFAULT 'អាចធ្វើបាន')");
-      await d.execute('CREATE TABLE places('
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
-      await d.execute('CREATE TABLE templates('
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, role TEXT, '
-          'start_time TEXT, end_time TEXT, leader_id INTEGER, place TEXT, note TEXT, '
-          'is_temporary INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, '
-          'task_date TEXT, reminder_preset_id TEXT)');
-      await d.execute('CREATE TABLE task_history('
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, task_date TEXT, '
-          'staff_names TEXT, leader TEXT, place TEXT, message TEXT, created_at TEXT, '
-          'start_min INTEGER, end_min INTEGER, note TEXT, leader_id INTEGER, '
-          "preach_dharma INTEGER NOT NULL DEFAULT 0, precepts_type TEXT NOT NULL DEFAULT '', "
-          'reminder_preset_id TEXT)');
-      await _createTaskStaff(d);
-      await _createTaskPreachers(d);
-      await _createTaskPreceptGivers(d);
-
-      // ទិន្នន័យគំរូ (កែ ឬលុបបានតាមចិត្ត)
-      for (final n in ['អាចារ្យ ម៉ៅ', 'អាចារ្យ ហូ']) {
-        await d.insert('leaders', {'name': n});
-      }
-      for (final n in ['សូភី១', 'រំចេក៣']) {
-        await d.insert('places', {'name': n});
-      }
-      for (final s in [
-        ['នៅ យូឡុង', 'ចៅអធិការ'],
-        ['វឿន ចាន់ធឿន', 'វិន័យធរ'],
-        ['ស៊ន សេងអ៊ី', 'គ្រូសូត្រស្ដាំ'],
-        ['ពេជ្រ សុភា', 'គ្រូសូត្រឆ្វេង'],
-        ['ហេង ប៊ុនហៀង', 'គ្រូសូត្រឆ្វេង'],
-        ['សាង សល់', 'ភត្តុទ្ទេសកៈ'],
-        ['រស់ រតនា', 'ភិក្ខុ'],
-      ]) {
-        await d.insert('staff', {'name': s[0], 'role': s[1], 'phone': ''});
-      }
-      await d.insert('templates', {
-        'title': 'សង្ឃទាន',
-        'role': 'វិន័យធរ',
-        'start_time': '07:00',
-        'end_time': '10:00',
-        'leader_id': 1,
-        'place': 'រំចេក៣',
-      });
-    });
+    }
+    await _commitOperations(operations);
   }
 
-  static Future<void> _createTaskStaff(Database d) => d.execute(
-      'CREATE TABLE task_staff('
-      'id INTEGER PRIMARY KEY AUTOINCREMENT, history_id INTEGER, staff_id INTEGER, '
-      'staff_name TEXT, task_date TEXT, start_min INTEGER, end_min INTEGER, '
-      'direct INTEGER NOT NULL DEFAULT 0)');
+  static Future<int> saveAssignment({
+    required Map<String, Object?> history,
+    required List<Map<String, Object?>> staff,
+    required List<Map<String, Object?>> preachers,
+    required List<Map<String, Object?>> preceptGivers,
+    int? editingId,
+    int? temporaryTemplateId,
+  }) async {
+    final historyId = editingId ?? _newId();
+    final childCollections = [
+      'task_staff',
+      'task_preachers',
+      'task_precept_givers',
+    ];
+    final operations = <void Function(WriteBatch)>[];
 
-  static Future<void> _createTaskPreachers(Database d) =>
-      d.execute('CREATE TABLE task_preachers('
-          'history_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, '
-          'staff_name TEXT NOT NULL, PRIMARY KEY(history_id, staff_id))');
+    if (editingId != null) {
+      for (final table in childCollections) {
+        final children = await all(table);
+        for (final child in children.where(
+          (record) => record['history_id'] == historyId,
+        )) {
+          operations.add((batch) => batch.delete(
+                _collection(table).doc(_documentId(child['id'])),
+              ));
+        }
+      }
+    }
 
-  static Future<void> _createTaskPreceptGivers(Database d) =>
-      d.execute('CREATE TABLE task_precept_givers('
-          'history_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, '
-          'staff_name TEXT NOT NULL, PRIMARY KEY(history_id, staff_id))');
+    operations.add((batch) => batch.set(
+          _collection('task_history').doc('$historyId'),
+          {...history, 'id': historyId},
+        ));
+    for (final entry in [
+      ...staff.map((record) => ('task_staff', record)),
+      ...preachers.map((record) => ('task_preachers', record)),
+      ...preceptGivers.map((record) => ('task_precept_givers', record)),
+    ]) {
+      final id = _newId();
+      operations.add((batch) => batch.set(
+            _collection(entry.$1).doc('$id'),
+            {...entry.$2, 'id': id, 'history_id': historyId},
+          ));
+    }
 
-  static Future<void> deleteHistory(int id) async {
-    final d = await instance;
-    await d.delete('task_staff', where: 'history_id = ?', whereArgs: [id]);
-    await d.delete('task_preachers', where: 'history_id = ?', whereArgs: [id]);
-    await d.delete('task_precept_givers',
-        where: 'history_id = ?', whereArgs: [id]);
-    await d.delete('task_history', where: 'id = ?', whereArgs: [id]);
+    if (temporaryTemplateId != null) {
+      final templates = await all('templates');
+      final template = templates.where((record) =>
+          record['id'] == temporaryTemplateId &&
+          record['is_temporary'] == 1 &&
+          record['archived'] != 1);
+      if (template.isNotEmpty) {
+        operations.add((batch) => batch.set(
+              _collection('templates').doc('$temporaryTemplateId'),
+              {'id': temporaryTemplateId, 'archived': 1},
+              SetOptions(merge: true),
+            ));
+      }
+    }
+
+    await _commitOperations(operations);
+    return historyId;
   }
-
-  static Future<List<Map<String, dynamic>>> all(String table,
-          {String? orderBy}) async =>
-      (await instance).query(table, orderBy: orderBy ?? 'id');
-
-  static Future<int> insert(String table, Map<String, Object?> v) async =>
-      (await instance).insert(table, v);
 
   static Future<void> applyAnnualVassaUpdate({DateTime? now}) async {
     final todayValue = now ?? DateTime.now();
     final today = DateTime(todayValue.year, todayValue.month, todayValue.day);
-    final database = await instance;
-    await database.transaction((transaction) async {
-      final metadata = await transaction.query(
-        'app_meta',
-        columns: ['value'],
-        where: 'key = ?',
-        whereArgs: [_lastVassaUpdateKey],
-        limit: 1,
+    final metadataRef = _collection('app_meta').doc(_lastVassaUpdateKey);
+    final metadata = await metadataRef.get();
+    final lastProcessedYear =
+        int.tryParse((metadata.data()?['value'] ?? '').toString());
+    final firstYear =
+        lastProcessedYear == null ? today.year : lastProcessedYear + 1;
+
+    final staff = await all('staff');
+    final recalculatedIds = <int>{};
+    final updates = <int, int>{};
+    for (final record in staff) {
+      if (isVassaExcludedStatus(record['status'])) continue;
+      final id = record['id'];
+      if (id is! int) continue;
+
+      final updatedAge = completedVassaCount(
+        ordinationDate: record['ordination_date'],
+        throughDate: today,
       );
-      final lastProcessedYear = metadata.isEmpty
-          ? null
-          : int.tryParse((metadata.first['value'] ?? '').toString());
-      final firstYear =
-          lastProcessedYear == null ? today.year : lastProcessedYear + 1;
+      if (updatedAge == null) continue;
 
-      final staff = (await transaction.query('staff'))
-          .map((record) => Map<String, Object?>.from(record))
-          .toList();
-      final recalculatedIds = <int>{};
+      final currentAge = int.tryParse((record['age'] ?? '').toString()) ?? 0;
+      if (currentAge != updatedAge) updates[id] = updatedAge;
+      record['age'] = updatedAge;
+      recalculatedIds.add(id);
+    }
+
+    int? processedYear;
+    for (var year = firstYear; year <= today.year; year++) {
+      final incrementDate = vassaIncrementDateForYear(year);
+      final vassaStartDate = vassaStartDateForYear(year);
+      if (incrementDate == null || vassaStartDate == null) break;
+      if (today.isBefore(incrementDate)) break;
+
       for (final record in staff) {
-        if (isVassaExcludedStatus(record['status'])) continue;
         final id = record['id'];
-        if (id is! int) continue;
-
-        final updatedAge = completedVassaCount(
+        if (id is! int || recalculatedIds.contains(id)) continue;
+        if (!shouldIncrementVassa(
+          status: record['status'],
           ordinationDate: record['ordination_date'],
-          throughDate: today,
-        );
-        if (updatedAge == null) continue;
-
+          vassaStartDate: vassaStartDate,
+        )) {
+          continue;
+        }
         final currentAge = int.tryParse((record['age'] ?? '').toString()) ?? 0;
-        if (currentAge != updatedAge) {
-          await transaction.update(
-            'staff',
-            {'age': updatedAge},
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-        }
+        final updatedAge = currentAge + 1;
+        updates[id] = updatedAge;
         record['age'] = updatedAge;
-        recalculatedIds.add(id);
       }
+      processedYear = year;
+    }
 
-      int? processedYear;
-      for (var year = firstYear; year <= today.year; year++) {
-        final incrementDate = vassaIncrementDateForYear(year);
-        final vassaStartDate = vassaStartDateForYear(year);
-        if (incrementDate == null || vassaStartDate == null) break;
-        if (today.isBefore(incrementDate)) break;
-
-        for (final record in staff) {
-          final id = record['id'];
-          if (id is! int || recalculatedIds.contains(id)) continue;
-          if (!shouldIncrementVassa(
-            status: record['status'],
-            ordinationDate: record['ordination_date'],
-            vassaStartDate: vassaStartDate,
-          )) {
-            continue;
-          }
-          final currentAge =
-              int.tryParse((record['age'] ?? '').toString()) ?? 0;
-          final updatedAge = currentAge + 1;
-          await transaction.update(
-            'staff',
-            {'age': updatedAge},
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-          record['age'] = updatedAge;
-        }
-        processedYear = year;
-      }
-
-      if (processedYear != null) {
-        await transaction.insert(
-          'app_meta',
-          {
-            'key': _lastVassaUpdateKey,
-            'value': processedYear.toString(),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-    });
+    final operations = <void Function(WriteBatch)>[];
+    for (final entry in updates.entries) {
+      operations.add((batch) => batch.set(
+            _collection('staff').doc('${entry.key}'),
+            {'id': entry.key, 'age': entry.value},
+            SetOptions(merge: true),
+          ));
+    }
+    if (processedYear != null) {
+      operations.add((batch) => batch.set(
+            metadataRef,
+            {'key': _lastVassaUpdateKey, 'value': processedYear.toString()},
+          ));
+    }
+    await _commitOperations(operations);
   }
-
-  static Future<void> update(
-          String table, int id, Map<String, Object?> v) async =>
-      (await instance).update(table, v, where: 'id = ?', whereArgs: [id]);
-
-  static Future<void> delete(String table, int id) async =>
-      (await instance).delete(table, where: 'id = ?', whereArgs: [id]);
 }

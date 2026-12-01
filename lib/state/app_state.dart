@@ -1,4 +1,6 @@
 // State ទូទៅរបស់ App (Provider): ទិន្នន័យ, Draft ការចាត់តាំង, សារ, ការពិនិត្យជាន់ម៉ោង
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -22,7 +24,11 @@ class AppState extends ChangeNotifier {
   static const _themeSeedKey = 'appThemeSeedIndex';
 
   SharedPreferencesAsync get _preferences => SharedPreferencesAsync();
+  final List<StreamSubscription<List<Map<String, dynamic>>>>
+      _databaseSubscriptions = [];
   int _themeSeedIndex = 0;
+  bool _databaseSyncStarted = false;
+  bool _disposed = false;
 
   Color get themeSeed => themeSeeds[_themeSeedIndex];
 
@@ -51,20 +57,109 @@ class AppState extends ChangeNotifier {
   String? reminderPresetId;
 
   Future<void> load() async {
-    final savedThemeIndex = await _preferences.getInt(_themeSeedKey);
-    if (savedThemeIndex != null &&
-        savedThemeIndex >= 0 &&
-        savedThemeIndex < themeSeeds.length) {
-      _themeSeedIndex = savedThemeIndex;
+    try {
+      final savedThemeIndex = await _preferences.getInt(_themeSeedKey);
+      if (savedThemeIndex != null &&
+          savedThemeIndex >= 0 &&
+          savedThemeIndex < themeSeeds.length) {
+        _themeSeedIndex = savedThemeIndex;
+      }
+      await Db.applyAnnualVassaUpdate();
+      final loaded = await Future.wait([
+        Db.all('staff'),
+        Db.all('leaders'),
+        Db.all('templates'),
+        Db.all('places'),
+        Db.all('task_history'),
+        Db.all('task_staff'),
+        Db.all('task_preachers'),
+        Db.all('task_precept_givers'),
+        Db.all('app_meta'),
+      ]);
+      if (_disposed) return;
+      staff = List.of(loaded[0])..sort(compareStaff);
+      leaders = loaded[1];
+      templates = loaded[2];
+      places = loaded[3];
+      history = _sortHistory(loaded[4]);
+      _startDatabaseSync();
+      notifyListeners();
+    } catch (error) {
+      Db.reportError(error);
     }
-    await Db.applyAnnualVassaUpdate();
-    staff = List.of(await Db.all('staff'))..sort(compareStaff);
-    leaders = await Db.all('leaders');
-    templates = await Db.all('templates');
-    places = await Db.all('places');
-    history = await Db.all('task_history',
-        orderBy: 'task_date DESC, start_min DESC, id DESC');
-    notifyListeners();
+  }
+
+  List<Map<String, dynamic>> _sortHistory(
+    Iterable<Map<String, dynamic>> records,
+  ) =>
+      List.of(records)
+        ..sort((a, b) {
+          final dateComparison = (b['task_date'] ?? '')
+              .toString()
+              .compareTo((a['task_date'] ?? '').toString());
+          if (dateComparison != 0) return dateComparison;
+          final startComparison =
+              _compareOptionalInts(a['start_min'], b['start_min']);
+          if (startComparison != 0) return -startComparison;
+          return -_compareOptionalInts(a['id'], b['id']);
+        });
+
+  int _compareOptionalInts(Object? left, Object? right) {
+    if (left is! int) return right is! int ? 0 : 1;
+    if (right is! int) return -1;
+    return left.compareTo(right);
+  }
+
+  void _startDatabaseSync() {
+    if (_databaseSyncStarted) return;
+    _databaseSyncStarted = true;
+    for (final table in [
+      'staff',
+      'leaders',
+      'templates',
+      'places',
+      'task_history',
+      'task_staff',
+      'task_preachers',
+      'task_precept_givers',
+    ]) {
+      _databaseSubscriptions.add(
+        Db.watchAll(table).listen(
+          (records) {
+            if (_disposed) return;
+            switch (table) {
+              case 'staff':
+                staff = List.of(records)..sort(compareStaff);
+              case 'leaders':
+                leaders = records;
+              case 'templates':
+                templates = records;
+              case 'places':
+                places = records;
+              case 'task_history':
+                history = _sortHistory(records);
+              case 'task_staff':
+              case 'task_preachers':
+              case 'task_precept_givers':
+                break;
+            }
+            notifyListeners();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            Db.reportError(error);
+          },
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    for (final subscription in _databaseSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    super.dispose();
   }
 
   Future<void> setThemeSeed(int index) async {
@@ -80,19 +175,16 @@ class AppState extends ChangeNotifier {
 
   /// ផ្ទុកទិន្នន័យការចាត់តាំងចាស់ ចូលក្នុង Form ដើម្បីកែប្រែ
   Future<void> startEdit(Map<String, dynamic> h) async {
-    final db = await Db.instance;
-    final rows = await db
-        .query('task_staff', where: 'history_id = ?', whereArgs: [h['id']]);
-    final preacherRows = await db.query(
-      'task_preachers',
-      where: 'history_id = ?',
-      whereArgs: [h['id']],
-    );
-    final preceptGiverRows = await db.query(
-      'task_precept_givers',
-      where: 'history_id = ?',
-      whereArgs: [h['id']],
-    );
+    final historyId = h['id'];
+    final rows = (await Db.all('task_staff'))
+        .where((row) => row['history_id'] == historyId)
+        .toList();
+    final preacherRows = (await Db.all('task_preachers'))
+        .where((row) => row['history_id'] == historyId)
+        .toList();
+    final preceptGiverRows = (await Db.all('task_precept_givers'))
+        .where((row) => row['history_id'] == historyId)
+        .toList();
     editingId = h['id'] as int;
     template = null;
     title = (h['title'] ?? '').toString();
@@ -399,22 +491,28 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final db = await Db.instance;
-    final rows = await db.rawQuery(
-      'SELECT DISTINCT staff_id FROM ('
-      'SELECT ts.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_staff ts JOIN task_history h ON h.id = ts.history_id '
-      'UNION ALL '
-      'SELECT tp.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_preachers tp JOIN task_history h ON h.id = tp.history_id '
-      'UNION ALL '
-      'SELECT tg.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_precept_givers tg JOIN task_history h ON h.id = tg.history_id'
-      ') WHERE task_date = ? AND history_id != ? AND staff_id IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [_dateStr, editingId ?? -1, _min(end!), _min(start!)],
-    );
-    busyStaffIds = rows.map((row) => row['staff_id']).whereType<int>().toSet();
+    final histories = {
+      for (final record in await Db.all('task_history')) record['id']: record,
+    };
+    final assignments = [
+      ...await Db.all('task_staff'),
+      ...await Db.all('task_preachers'),
+      ...await Db.all('task_precept_givers'),
+    ];
+    busyStaffIds = assignments
+        .where((record) {
+          final history = histories[record['history_id']];
+          return history != null &&
+              history['task_date'] == _dateStr &&
+              history['id'] != editingId &&
+              history['start_min'] is int &&
+              history['end_min'] is int &&
+              (history['start_min'] as int) < _min(end!) &&
+              (history['end_min'] as int) > _min(start!);
+        })
+        .map((record) => record['staff_id'])
+        .whereType<int>()
+        .toSet();
     notifyListeners();
   }
 
@@ -422,22 +520,25 @@ class AppState extends ChangeNotifier {
     if (leaderId == null || start == null || end == null) return [];
     final name = leaderName;
     if (name == null) return [];
-    final db = await Db.instance;
-    return db.rawQuery(
-      'SELECT title, start_min, end_min FROM task_history '
-      'WHERE task_date = ? AND id != ? '
-      'AND (leader_id = ? OR (leader_id IS NULL AND leader = ?)) '
-      'AND start_min IS NOT NULL AND end_min IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [
-        _dateStr,
-        editingId ?? -1,
-        leaderId,
-        name,
-        _min(end!),
-        _min(start!),
-      ],
-    );
+    return (await Db.all('task_history'))
+        .where((record) {
+          final storedLeaderId = record['leader_id'];
+          final leaderMatches = storedLeaderId == leaderId ||
+              (storedLeaderId == null && record['leader'] == name);
+          return leaderMatches &&
+              record['task_date'] == _dateStr &&
+              record['id'] != editingId &&
+              record['start_min'] is int &&
+              record['end_min'] is int &&
+              (record['start_min'] as int) < _min(end!) &&
+              (record['end_min'] as int) > _min(start!);
+        })
+        .map((record) => {
+              'title': record['title'],
+              'start_min': record['start_min'],
+              'end_min': record['end_min'],
+            })
+        .toList();
   }
 
   /// រកព្រះសង្ឃដែលបានជ្រើស ដែលមានបុណ្យផ្សេងជាន់ម៉ោងនៅថ្ងៃដូចគ្នា
@@ -448,32 +549,55 @@ class AppState extends ChangeNotifier {
       ...selectedPreceptGivers.map((x) => x['id']).whereType<int>(),
     }.toList();
     if (start == null || end == null || ids.isEmpty) return [];
-    final db = await Db.instance;
-    final q = ids.map((_) => '?').join(',');
-    return db.rawQuery(
-      'SELECT DISTINCT staff_id, staff_name, start_min, end_min, title FROM ('
-      'SELECT ts.staff_id, ts.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_staff ts '
-      'JOIN task_history h ON h.id = ts.history_id '
-      'UNION ALL '
-      'SELECT tp.staff_id, tp.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_preachers tp '
-      'JOIN task_history h ON h.id = tp.history_id '
-      'UNION ALL '
-      'SELECT tg.staff_id, tg.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_precept_givers tg '
-      'JOIN task_history h ON h.id = tg.history_id'
-      ') WHERE task_date = ? AND history_id != ? AND staff_id IN ($q) '
-      'AND start_min IS NOT NULL AND end_min IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [
-        _dateStr,
-        editingId ?? -1,
-        ...ids,
-        _min(end!),
-        _min(start!),
-      ],
-    );
+    final histories = {
+      for (final record in await Db.all('task_history')) record['id']: record,
+    };
+    final attendance = <String, Map<String, dynamic>>{};
+    for (final entry in [
+      for (final record in await Db.all('task_staff')) (record, 'direct'),
+      for (final record in await Db.all('task_preachers')) (record, 'sermon'),
+      for (final record in await Db.all('task_precept_givers'))
+        (record, 'precept'),
+    ]) {
+      final record = entry.$1;
+      final staffId = record['staff_id'];
+      final historyId = record['history_id'];
+      if (staffId is! int) continue;
+      final key = '$historyId:$staffId';
+      final participation = attendance.putIfAbsent(
+        key,
+        () => {
+          'history_id': historyId,
+          'staff_id': staffId,
+          'staff_name': record['staff_name'],
+          'direct': 0,
+          'sermon': 0,
+          'precept': 0,
+        },
+      );
+      participation[entry.$2] = 1;
+    }
+
+    return attendance.values.where((record) {
+      final history = histories[record['history_id']];
+      return history != null &&
+          ids.contains(record['staff_id']) &&
+          history['task_date'] == _dateStr &&
+          history['id'] != editingId &&
+          history['start_min'] is int &&
+          history['end_min'] is int &&
+          (history['start_min'] as int) < _min(end!) &&
+          (history['end_min'] as int) > _min(start!);
+    }).map((record) {
+      final history = histories[record['history_id']]!;
+      return {
+        'staff_id': record['staff_id'],
+        'staff_name': record['staff_name'],
+        'start_min': history['start_min'],
+        'end_min': history['end_min'],
+        'title': history['title'],
+      };
+    }).toList();
   }
 
   /// return false បើមានបុណ្យជាន់ម៉ោង (មិនរក្សាទុក)
@@ -487,7 +611,6 @@ class AppState extends ChangeNotifier {
     if ((await findConflicts()).isNotEmpty) return false;
     final msg = buildMessage();
     await Clipboard.setData(ClipboardData(text: msg));
-    final db = await Db.instance;
     final sMin = start == null ? null : _min(start!);
     final eMin = end == null ? null : _min(end!);
     final row = <String, Object?>{
@@ -511,63 +634,37 @@ class AppState extends ChangeNotifier {
     final archiveTemporary = template?['is_temporary'] == 1 &&
         template?['archived'] != 1 &&
         templateId is int;
-    await db.transaction((txn) async {
-      final int hid;
-      if (editingId == null) {
-        hid = await txn.insert('task_history',
-            {...row, 'created_at': DateTime.now().toIso8601String()});
-      } else {
-        hid = editingId!;
-        await txn
-            .update('task_history', row, where: 'id = ?', whereArgs: [hid]);
-        await txn
-            .delete('task_staff', where: 'history_id = ?', whereArgs: [hid]);
-        await txn.delete(
-          'task_preachers',
-          where: 'history_id = ?',
-          whereArgs: [hid],
-        );
-        await txn.delete(
-          'task_precept_givers',
-          where: 'history_id = ?',
-          whereArgs: [hid],
-        );
-      }
-      for (final x in _eligibleSelectedStaff) {
-        await txn.insert('task_staff', {
-          'history_id': hid,
-          'staff_id': x['id'],
-          'staff_name': x['name'],
-          'task_date': _dateStr,
-          'start_min': sMin,
-          'end_min': eMin,
-          'direct': directInvites.contains(x['id']) ? 1 : 0,
-        });
-      }
-      for (final x in selectedPreachers) {
-        await txn.insert('task_preachers', {
-          'history_id': hid,
-          'staff_id': x['id'],
-          'staff_name': x['name'],
-        });
-      }
-      for (final x in selectedPreceptGivers) {
-        await txn.insert('task_precept_givers', {
-          'history_id': hid,
-          'staff_id': x['id'],
-          'staff_name': x['name'],
-        });
-      }
-      if (archiveTemporary) {
-        await txn.update(
-          'templates',
-          {'archived': 1},
-          where: 'id = ? AND is_temporary = 1 AND archived = 0',
-          whereArgs: [templateId],
-        );
-      }
-    });
+    final historyId = await Db.saveAssignment(
+      history: {
+        ...row,
+        if (editingId == null) 'created_at': DateTime.now().toIso8601String(),
+      },
+      staff: [
+        for (final person in _eligibleSelectedStaff)
+          {
+            'staff_id': person['id'],
+            'staff_name': person['name'],
+            'task_date': _dateStr,
+            'start_min': sMin,
+            'end_min': eMin,
+            'direct': directInvites.contains(person['id']) ? 1 : 0,
+          },
+      ],
+      preachers: [
+        for (final person in selectedPreachers)
+          {'staff_id': person['id'], 'staff_name': person['name']},
+      ],
+      preceptGivers: [
+        for (final person in selectedPreceptGivers)
+          {'staff_id': person['id'], 'staff_name': person['name']},
+      ],
+      editingId: editingId,
+      temporaryTemplateId: archiveTemporary ? templateId : null,
+    );
     editingId = null;
+    if (historyId <= 0) {
+      throw StateError('Firestore did not create an assignment history id.');
+    }
     await load();
     await NotificationService.instance.rescheduleAll();
     return true;

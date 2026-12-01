@@ -1,0 +1,19 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthorizedUser() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/authorized_users/$(request.auth.uid)).data.enabled == true;
+    }
+
+    match /authorized_users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    match /{collection}/{document} {
+      allow read, write: if collection != 'authorized_users'
+        && isAuthorizedUser();
+    }
+  }
+}

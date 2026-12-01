@@ -332,16 +332,7 @@ class _ManageCategoryScreenState extends State<ManageCategoryScreen> {
       ),
     );
     if (confirmed != true) return;
-    final database = await Db.instance;
-    await database.transaction((transaction) async {
-      for (final id in ids) {
-        await transaction.delete(
-          widget.category.table,
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      }
-    });
+    await Db.deleteMany(widget.category.table, ids);
     await state.load();
     if (!mounted) return;
     _cancelSelection();

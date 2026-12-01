@@ -204,16 +204,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     );
     if (confirmed != true) return;
 
-    final database = await Db.instance;
-    await database.transaction((transaction) async {
-      for (final id in ids) {
-        await transaction.delete(
-          'templates',
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      }
-    });
+    await Db.deleteMany('templates', ids);
     if (mounted) _cancelSelection();
     await state.load();
     await NotificationService.instance.rescheduleAll();

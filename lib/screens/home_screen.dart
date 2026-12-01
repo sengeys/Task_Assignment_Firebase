@@ -1,9 +1,9 @@
 // អេក្រង់ដើម: ប្រវត្តិការចាត់តាំង
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:task_assignment/screens/firestore_test_screen.dart';
 
 import '../core/khmer.dart';
 import '../data/db.dart';
@@ -210,31 +210,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (confirmed != true) return;
 
-    final database = await Db.instance;
-    await database.transaction((transaction) async {
-      for (final id in ids) {
-        await transaction.delete(
-          'task_staff',
-          where: 'history_id = ?',
-          whereArgs: [id],
-        );
-        await transaction.delete(
-          'task_preachers',
-          where: 'history_id = ?',
-          whereArgs: [id],
-        );
-        await transaction.delete(
-          'task_precept_givers',
-          where: 'history_id = ?',
-          whereArgs: [id],
-        );
-        await transaction.delete(
-          'task_history',
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      }
-    });
+    await Db.deleteHistories(ids);
     if (mounted) _cancelHistorySelection();
     await state.load();
     await NotificationService.instance.rescheduleAll();
@@ -249,6 +225,7 @@ class _HomeScreenState extends State<HomeScreen> {
       required IconData icon,
       required String title,
       String? subtitle,
+      Icon? trailing,
       required VoidCallback onTap,
     }) {
       final borderRadius = BorderRadius.circular(12);
@@ -277,7 +254,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(color: Color(0xFF757575)),
+                          style: const TextStyle(
+                            color: Color(0xFF757575),
+                          ),
                         ),
                         if (subtitle != null) ...[
                           const SizedBox(height: 2),
@@ -290,11 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  const Icon(
-                    Icons.arrow_forward_ios,
-                    size: 16,
-                    color: Color(0xFF757575),
-                  ),
+                  if (trailing != null) trailing,
                 ],
               ),
             ),
@@ -347,6 +322,7 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.notifications_outlined,
               title: 'ការជូនដំណឹង',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -360,6 +336,7 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.palette_outlined,
               title: 'ការកំណត់',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -373,12 +350,20 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.manage_accounts_outlined,
               title: 'គ្រប់គ្រងទិន្នន័យ',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const ManageScreen()),
                 );
+              },
+            ),
+            drawerItem(
+              icon: Icons.logout,
+              title: 'ចាកចេញពីគណនី',
+              onTap: () {
+                FirebaseAuth.instance.signOut();
               },
             ),
           ],
@@ -415,15 +400,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
               ]
             : [
-                IconButton(
-                  icon: const Icon(Icons.medication_liquid_outlined),
-                  tooltip: 'Test Firebase',
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const FirestoreTestScreen()),
-                  ),
-                ),
                 IconButton(
                   icon: const Icon(Icons.bookmark_add_outlined),
                   tooltip: 'មើល និងបង្កើតគំរូបុណ្យ',

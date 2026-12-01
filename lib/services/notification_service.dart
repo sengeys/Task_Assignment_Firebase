@@ -204,13 +204,10 @@ class NotificationService {
     );
     Map<String, dynamic>? record;
     if (recordId != null) {
-      final rows = await (await Db.instance).query(
+      record = await Db.get(
         isTemplateReminder ? 'templates' : 'task_history',
-        where: 'id = ?',
-        whereArgs: [recordId],
-        limit: 1,
+        recordId,
       );
-      if (rows.isNotEmpty) record = rows.first;
     }
 
     final eventDate = DateTime.tryParse(
@@ -289,27 +286,23 @@ class NotificationService {
     if (ReminderPreset.defaults.any((preset) => preset.id == id)) {
       throw ArgumentError('Built-in reminder presets cannot be deleted');
     }
-    final database = await Db.instance;
-    await database.transaction((transaction) async {
-      await transaction.update(
-        'templates',
-        {'reminder_preset_id': 'evening'},
-        where: 'reminder_preset_id = ? AND is_temporary = 1',
-        whereArgs: [id],
-      );
-      await transaction.update(
-        'templates',
-        {'reminder_preset_id': null},
-        where: 'reminder_preset_id = ? AND is_temporary = 0',
-        whereArgs: [id],
-      );
-      await transaction.update(
-        'task_history',
-        {'reminder_preset_id': null},
-        where: 'reminder_preset_id = ?',
-        whereArgs: [id],
-      );
-    });
+    await Db.updateWhere(
+      'templates',
+      (record) =>
+          record['reminder_preset_id'] == id && record['is_temporary'] == 1,
+      {'reminder_preset_id': 'evening'},
+    );
+    await Db.updateWhere(
+      'templates',
+      (record) =>
+          record['reminder_preset_id'] == id && record['is_temporary'] == 0,
+      {'reminder_preset_id': null},
+    );
+    await Db.updateWhere(
+      'task_history',
+      (record) => record['reminder_preset_id'] == id,
+      {'reminder_preset_id': null},
+    );
     final presets = await loadReminderPresets();
     await saveReminderPresets(
       presets.where((preset) => preset.id != id).toList(),
