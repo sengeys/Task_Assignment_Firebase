@@ -66,6 +66,9 @@ class NotificationService {
     return null;
   }
 
+  int _notificationId(int sourceId, int type) =>
+      ((sourceId & 0x1fffffff) << 2) | type;
+
   Future<void> initialize({void Function()? onNotificationTap}) async {
     if (_initialized) return;
     await reconcileDueNotifications();
@@ -107,12 +110,38 @@ class NotificationService {
     inboxCount.value = 0;
   }
 
+  Future<void> deleteInboxEntries(Iterable<String> ids) async {
+    final idsToDelete = ids.toSet();
+    if (idsToDelete.isEmpty) return;
+    final inbox = await loadInbox();
+    inbox.removeWhere(
+      (entry) => idsToDelete.contains(entry['id']?.toString()),
+    );
+    await _saveInbox(inbox);
+  }
+
   Future<void> markInboxEntryRead(String id) async {
     final inbox = await loadInbox();
     final index = inbox.indexWhere((entry) => entry['id']?.toString() == id);
     if (index == -1 || inbox[index]['isRead'] == true) return;
     inbox[index]['isRead'] = true;
     await _saveInbox(inbox);
+  }
+
+  Future<void> markAllInboxEntriesRead() async {
+    final inbox = await loadInbox();
+    var changed = false;
+    for (final entry in inbox) {
+      if (entry['isRead'] != true) {
+        entry['isRead'] = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _saveInbox(inbox);
+    } else {
+      _updateInboxCount(inbox);
+    }
   }
 
   Future<void> reconcileDueNotifications() async {
@@ -420,7 +449,7 @@ class NotificationService {
           reminderAt.isAfter(now) &&
           reminderAt.isBefore(eventAt)) {
         await _scheduleNotification(
-          notificationId: id * 2,
+          notificationId: _notificationId(id, 0),
           scheduledAt: reminderAt,
           title: 'ជិតដល់ម៉ោង: ${_displayTitle(item)}',
           body: _reminderBody(
@@ -435,7 +464,7 @@ class NotificationService {
       }
 
       await _scheduleNotification(
-        notificationId: id * 2 + 1,
+        notificationId: _notificationId(id, 1),
         scheduledAt: eventAt,
         title: 'ដល់ម៉ោង: ${_displayTitle(item)}',
         body: _dueBody(item, eventAt),
@@ -476,7 +505,7 @@ class NotificationService {
       if (reminderAt == null) continue;
 
       await _scheduleNotification(
-        notificationId: 1000000000 + id,
+        notificationId: _notificationId(id, 2),
         scheduledAt: reminderAt,
         title: 'រំលឹក! សូមចាត់ចែងព្រះស្ឃ: ${_displayTitle(item)}',
         body: _eventBody(item, eventAt),

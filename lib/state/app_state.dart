@@ -51,6 +51,9 @@ class AppState extends ChangeNotifier {
   Future<void>? _loadFuture;
 
   Color get themeSeed => themeSeeds[_themeSeedIndex];
+  bool hasLoadedInitialSnapshot(String table) =>
+      _receivedInitialSnapshots.contains(table);
+  bool get hasLoadedHistory => hasLoadedInitialSnapshot('task_history');
 
   static Future<Color> loadThemeSeed() async {
     final savedThemeIndex =

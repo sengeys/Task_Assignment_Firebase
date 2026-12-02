@@ -718,6 +718,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final s = context.watch<AppState>();
     final eligibleLeaders =
         s.leaders.where((leader) => canAttendAsLeader(leader['status']));
+    final festivalTitles = <String>{
+      for (final record in [...s.history, ...s.templates])
+        if ((record['title'] ?? '').toString().trim().isNotEmpty)
+          (record['title'] ?? '').toString().trim(),
+      if (title.text.trim().isNotEmpty) title.text.trim(),
+    }.toList()
+      ..sort();
     final options =
         <String>{...roleOptionsOf(s), if (role.isNotEmpty) role}.toList();
     return Scaffold(
@@ -738,17 +745,55 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          AppInputFocusGlow(
-            child: TextField(
-              controller: title,
-              style: appInputTextStyle,
-              onTapOutside: unfocusOnTapOutside,
-              decoration: const InputDecoration(
-                labelText: 'ឈ្មោះបុណ្យ',
-                hintText: 'ឧ. សង្ឃទាន...',
-                border: OutlineInputBorder(),
+          Row(
+            children: [
+              Expanded(
+                child: AppDropdownButtonFormField<String>(
+                  key: ValueKey(title.text),
+                  initialValue: festivalTitles.contains(title.text.trim())
+                      ? title.text.trim()
+                      : null,
+                  isExpanded: true,
+                  hint: const Text('ជ្រើសរើសឈ្មោះបុណ្យ...'),
+                  decoration: const InputDecoration(
+                    labelText: 'ឈ្មោះបុណ្យ',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final festivalTitle in festivalTitles)
+                      DropdownMenuItem<String>(
+                        value: festivalTitle,
+                        child: Text(festivalTitle),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) {
+                      setState(() => title.text = value);
+                    }
+                  },
+                ),
               ),
-            ),
+              const SizedBox(width: 12),
+              IconButton(
+                padding: const EdgeInsets.all(14),
+                style: IconButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: Colors.grey.shade400),
+                  ),
+                  backgroundColor: Color.lerp(
+                      Theme.of(context).primaryColor, Colors.white, 1),
+                  foregroundColor: Colors.grey.shade600,
+                ),
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: 'បន្ថែមឈ្មោះបុណ្យថ្មី',
+                onPressed: () async {
+                  final name = await askText(context, 'ឈ្មោះបុណ្យថ្មី');
+                  if (name == null || name.trim().isEmpty) return;
+                  setState(() => title.text = name.trim());
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           ListTile(

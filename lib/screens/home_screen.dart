@@ -32,14 +32,19 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _historyPageSize = 20;
+
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final ScrollController _historyScrollController = ScrollController();
   final Set<int> _selectedHistoryIds = {};
+  int _visibleHistoryCount = _historyPageSize;
   bool _historySelectionMode = false;
   Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    _historyScrollController.addListener(_loadMoreHistory);
     // ពិនិត្យម្តងទៀតរាល់ ៣០ វិនាទី ដើម្បីឱ្យ Icon កែ/លុប បាត់ពេលផុតម៉ោង
     _timer = Timer.periodic(const Duration(seconds: 30), (_) {
       unawaited(NotificationService.instance.reconcileDueNotifications());
@@ -50,7 +55,26 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _historyScrollController
+      ..removeListener(_loadMoreHistory)
+      ..dispose();
     super.dispose();
+  }
+
+  void _loadMoreHistory() {
+    if (!_historyScrollController.hasClients) return;
+
+    final position = _historyScrollController.position;
+    if (position.extentAfter > 0) return;
+
+    final totalHistoryCount = context.read<AppState>().history.length;
+    if (_visibleHistoryCount >= totalHistoryCount) return;
+
+    setState(() {
+      final remainingCount = totalHistoryCount - _visibleHistoryCount;
+      _visibleHistoryCount +=
+          remainingCount < _historyPageSize ? remainingCount : _historyPageSize;
+    });
   }
 
   void _toggleHistorySelection(Map<String, dynamic> history) {
@@ -224,6 +248,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final s = context.watch<AppState>();
     final theme = Theme.of(context);
     final auth = FirebaseAuth.instance;
+    final historyItemCount = s.history.length < _visibleHistoryCount
+        ? s.history.length
+        : _visibleHistoryCount;
 
     Widget drawerItem({
       required IconData icon,
@@ -279,6 +306,61 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+          ),
+        ),
+      );
+    }
+
+    Widget manageDataMenu() {
+      final borderRadius = BorderRadius.circular(12);
+      return Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F6F9),
+          borderRadius: borderRadius,
+        ),
+        child: Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            leading: Icon(
+              Icons.manage_accounts_outlined,
+              color: theme.colorScheme.primary,
+            ),
+            title: const Text(
+              'គ្រប់គ្រងទិន្នន័យ',
+              style: TextStyle(color: Color(0xFF757575), fontSize: 14),
+            ),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+            childrenPadding: EdgeInsets.zero,
+            backgroundColor: Colors.transparent,
+            collapsedBackgroundColor: Colors.transparent,
+            shape: RoundedRectangleBorder(borderRadius: borderRadius),
+            collapsedShape: RoundedRectangleBorder(borderRadius: borderRadius),
+            children: [
+              for (final category in ManageCategory.values)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(
+                    left: 56,
+                    right: 16,
+                  ),
+                  leading: Icon(
+                    category.icon,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                  title: Text('គ្រប់គ្រង${category.title}'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ManageScreen(category: category),
+                      ),
+                    );
+                  },
+                ),
+            ],
           ),
         ),
       );
@@ -348,7 +430,6 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.account_circle_outlined,
               title: 'គណនីរបស់ខ្ញុំ',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -362,7 +443,6 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.notifications_outlined,
               title: 'ការជូនដំណឹង',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -376,7 +456,6 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.settings_outlined,
               title: 'ការកំណត់',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -387,22 +466,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
             ),
+            manageDataMenu(),
             drawerItem(
-              icon: Icons.manage_accounts_outlined,
-              title: 'គ្រប់គ្រងទិន្នន័យ',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ManageScreen()),
-                );
-              },
-            ),
-            drawerItem(
-              icon: Icons.menu_book_rounded,
+              icon: Icons.menu_book_outlined,
               title: 'របៀបប្រើប្រាស់',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -416,7 +483,6 @@ class _HomeScreenState extends State<HomeScreen> {
             drawerItem(
               icon: Icons.info_outline,
               title: 'អំពីយើង',
-              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -507,89 +573,108 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
       ),
-      body: s.history.isEmpty
-          ? const Center(
-              child: Text(
-                  'មិនទាន់មានប្រវត្តិ ចុច «ចាត់ទៅបុណ្យថ្មី» ដើម្បីចាប់ផ្តើម'))
-          : ListView.builder(
-              padding: const EdgeInsets.only(top: 8, bottom: 88),
-              itemCount: s.history.length,
-              itemBuilder: (_, i) {
-                final h = s.history[i];
-                final id = h['id'] as int;
-                final selected = _selectedHistoryIds.contains(id);
-                final ended = historyEnded(h);
-                final time = historyTimeText(h);
-                final names = (h['staff_names'] ?? '').toString();
-                final count = names.isEmpty ? 0 : names.split(', ').length;
-                final colors = Theme.of(context).colorScheme;
-                final borderRadius = BorderRadius.circular(12);
-                return Container(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? colors.primaryContainer
-                        : ended
-                            ? Colors.white
-                            : Color.lerp(
-                                Colors.white,
-                                colors.primaryContainer,
-                                0.45,
-                              ),
-                    borderRadius: borderRadius,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    borderRadius: borderRadius,
-                    child: ListTile(
-                      contentPadding: const EdgeInsets.all(12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: borderRadius,
-                      ),
-                      leading: _historySelectionMode
-                          ? Checkbox(
-                              value: selected,
-                              shape: const CircleBorder(),
-                              activeColor: colors.primary,
-                              side: BorderSide(color: colors.primary),
-                              onChanged: (_) => _toggleHistorySelection(h),
-                            )
-                          : Icon(
-                              ended
-                                  ? Icons.check_circle_outline_rounded
-                                  : Icons.schedule,
-                              color: colors.primary.withValues(alpha: 1),
-                            ),
-                      title: Text('${h['title']}  •  ${kh(count)} អង្គ'),
-                      subtitle: Text(
-                        [
-                          historyDateText(h),
-                          if (time.isNotEmpty) time,
-                          if (names.isNotEmpty) names,
-                        ].join('\n'),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      isThreeLine: true,
-                      onTap: _historySelectionMode
-                          ? () => _toggleHistorySelection(h)
-                          : () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => HistoryDetailScreen(id: id),
-                                ),
-                              ),
-                      onLongPress: _historySelectionMode
-                          ? () => _toggleHistorySelection(h)
-                          : () => _showHistoryActions(s, h),
+      body: !s.hasLoadedHistory
+          ? const Stack(
+              children: [
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  child: SizedBox(
+                    height: 4,
+                    child: LinearProgressIndicator(
+                      borderRadius: BorderRadius.all(Radius.circular(4)),
                     ),
                   ),
-                );
-              },
-            ),
+                ),
+              ],
+            )
+          : s.history.isEmpty
+              ? const Center(
+                  child: Text(
+                    'មិនទាន់មានប្រវត្តិ ចុច «ចាត់ទៅបុណ្យថ្មី» ដើម្បីចាប់ផ្តើម',
+                  ),
+                )
+              : ListView.builder(
+                  controller: _historyScrollController,
+                  padding: const EdgeInsets.only(top: 8, bottom: 88),
+                  itemCount: historyItemCount,
+                  itemBuilder: (_, i) {
+                    final h = s.history[i];
+                    final id = h['id'] as int;
+                    final selected = _selectedHistoryIds.contains(id);
+                    final ended = historyEnded(h);
+                    final time = historyTimeText(h);
+                    final names = (h['staff_names'] ?? '').toString();
+                    final count = names.isEmpty ? 0 : names.split(', ').length;
+                    final colors = Theme.of(context).colorScheme;
+                    final borderRadius = BorderRadius.circular(12);
+                    return Container(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? colors.primaryContainer
+                            : ended
+                                ? Colors.white
+                                : Color.lerp(
+                                    Colors.white,
+                                    colors.primaryContainer,
+                                    0.45,
+                                  ),
+                        borderRadius: borderRadius,
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: borderRadius,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.all(12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: borderRadius,
+                          ),
+                          leading: _historySelectionMode
+                              ? Checkbox(
+                                  value: selected,
+                                  shape: const CircleBorder(),
+                                  activeColor: colors.primary,
+                                  side: BorderSide(color: colors.primary),
+                                  onChanged: (_) => _toggleHistorySelection(h),
+                                )
+                              : Icon(
+                                  ended
+                                      ? Icons.check_circle_outline_rounded
+                                      : Icons.schedule,
+                                  color: colors.primary.withValues(alpha: 1),
+                                ),
+                          title: Text('${h['title']}  •  ${kh(count)} អង្គ'),
+                          subtitle: Text(
+                            [
+                              historyDateText(h),
+                              if (time.isNotEmpty) time,
+                              if (names.isNotEmpty) names,
+                            ].join('\n'),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          isThreeLine: true,
+                          onTap: _historySelectionMode
+                              ? () => _toggleHistorySelection(h)
+                              : () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          HistoryDetailScreen(id: id),
+                                    ),
+                                  ),
+                          onLongPress: _historySelectionMode
+                              ? () => _toggleHistorySelection(h)
+                              : () => _showHistoryActions(s, h),
+                        ),
+                      ),
+                    );
+                  },
+                ),
       floatingActionButton: _historySelectionMode
           ? null
           : FloatingActionButton(

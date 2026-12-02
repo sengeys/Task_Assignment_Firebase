@@ -163,9 +163,9 @@ class _AuthenticatedAppState extends State<_AuthenticatedApp> {
                           'មិនអាចរៀបចំទិន្នន័យ Firebase បានទេ៖\n${snapshot.error}'),
                       const SizedBox(height: 16),
                       FilledButton(
-                        onPressed: () => setState(
-                          () => _initialization = _initialize(),
-                        ),
+                        onPressed: () => setState(() {
+                          _initialization = _initialize();
+                        }),
                         child: const Text('ព្យាយាមម្ដងទៀត'),
                       ),
                     ],

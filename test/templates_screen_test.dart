@@ -37,4 +37,28 @@ void main() {
 
     expect(titles, ['Newer template', 'Older template']);
   });
+
+  testWidgets('template editor uses the festival title picker', (tester) async {
+    final state = AppState()
+      ..templates = [
+        {
+          'id': 1,
+          'title': 'បុណ្យដែលមានស្រាប់',
+          'is_temporary': 1,
+          'archived': 0,
+        },
+      ];
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: state,
+        child: MaterialApp(
+          home: TemplateEditScreen(template: state.templates.single),
+        ),
+      ),
+    );
+
+    expect(find.text('បុណ្យដែលមានស្រាប់'), findsOneWidget);
+    expect(find.byTooltip('បន្ថែមឈ្មោះបុណ្យថ្មី'), findsOneWidget);
+  });
 }

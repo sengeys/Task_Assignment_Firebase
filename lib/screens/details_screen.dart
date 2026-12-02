@@ -23,6 +23,7 @@ class DetailsScreen extends StatelessWidget {
     final s = context.watch<AppState>();
     final eligibleLeaders =
         s.leaders.where((leader) => canAttendAsLeader(leader['status']));
+    final isTemporaryTemplate = s.template?['is_temporary'] == 1;
     final festivalTitles = <String>{
       for (final record in [...s.history, ...s.templates])
         if ((record['title'] ?? '').toString().trim().isNotEmpty)
@@ -133,31 +134,35 @@ class DetailsScreen extends StatelessWidget {
                         child: Text(title),
                       ),
                   ],
-                  onChanged: (value) {
-                    if (value != null) s.update(() => s.title = value);
+                  onChanged: isTemporaryTemplate
+                      ? null
+                      : (value) {
+                          if (value != null) s.update(() => s.title = value);
+                        },
+                ),
+              ),
+              if (!isTemporaryTemplate) ...[
+                const SizedBox(width: 12),
+                IconButton(
+                  padding: const EdgeInsets.all(14),
+                  style: IconButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: Colors.grey.shade400),
+                    ),
+                    backgroundColor: Color.lerp(
+                        Theme.of(context).primaryColor, Colors.white, 1),
+                    foregroundColor: Colors.grey.shade600,
+                  ),
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: 'បន្ថែមឈ្មោះបុណ្យថ្មី',
+                  onPressed: () async {
+                    final title = await askText(context, 'ឈ្មោះបុណ្យថ្មី');
+                    if (title == null || title.isEmpty) return;
+                    s.update(() => s.title = title);
                   },
                 ),
-              ),
-              const SizedBox(width: 12),
-              IconButton(
-                padding: const EdgeInsets.all(14),
-                style: IconButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(color: Colors.grey.shade400),
-                  ),
-                  backgroundColor: Color.lerp(
-                      Theme.of(context).primaryColor, Colors.white, 1),
-                  foregroundColor: Colors.grey.shade600,
-                ),
-                icon: const Icon(Icons.add_circle_outline),
-                tooltip: 'បន្ថែមឈ្មោះបុណ្យថ្មី',
-                onPressed: () async {
-                  final title = await askText(context, 'ឈ្មោះបុណ្យថ្មី');
-                  if (title == null || title.isEmpty) return;
-                  s.update(() => s.title = title);
-                },
-              ),
+              ],
             ],
           ),
           const SizedBox(height: 12),

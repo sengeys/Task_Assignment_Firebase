@@ -11,7 +11,7 @@ void main() {
       ChangeNotifierProvider<AppState>.value(
         value: state,
         child: MaterialApp(
-          home: ManageCategoryScreen(category: category),
+          home: ManageScreen(category: category),
         ),
       ),
     );
@@ -28,6 +28,45 @@ void main() {
         'status': 'នៅវត្ត',
       },
     ];
+
+  testWidgets('shows progress while the category data is loading',
+      (tester) async {
+    await pumpManageScreen(tester, AppState());
+
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('មិនទាន់មានទិន្នន័យព្រះសង្ឃ'), findsNothing);
+  });
+
+  testWidgets('loads category rows 20 at a time when scrolled to the bottom',
+      (tester) async {
+    final state = AppState()
+      ..staff = [
+        for (var index = 1; index <= 25; index++)
+          {
+            'id': index,
+            'name': 'Monk $index',
+            'role': 'ភិក្ខុ',
+            'age': 1,
+            'phone': '',
+            'status': 'នៅវត្ត',
+          },
+      ];
+
+    await pumpManageScreen(tester, state);
+
+    ListView listView() => tester.widget<ListView>(find.byType(ListView));
+    expect(listView().childrenDelegate.estimatedChildCount, 20);
+
+    await tester.drag(find.byType(ListView), const Offset(0, -5000));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(listView().childrenDelegate.estimatedChildCount, 25);
+  });
 
   testWidgets('monk statuses use distinct semantic colors', (tester) async {
     final statuses = ['នៅវត្ត', 'មិននៅវត្ត', 'លាចាកសិក្ខាបទ'];
@@ -65,11 +104,8 @@ void main() {
 
   testWidgets('status filter supports multiple statuses for monks and leaders',
       (tester) async {
-    Finder statusOption(String status) => find.byWidgetPredicate(
-          (widget) =>
-              widget is CheckedPopupMenuItem<String> &&
-              widget.value == '__status__:$status',
-        );
+    Finder statusOption(String status) =>
+        find.byKey(ValueKey('status-filter-__status__:$status'));
 
     final monkState = AppState()
       ..staff = [
@@ -101,23 +137,50 @@ void main() {
 
     await pumpManageScreen(tester, monkState);
     expect(find.byIcon(Icons.more_vert), findsOneWidget);
+    final statusFilterMenu = tester.widget<MenuAnchor>(find.byType(MenuAnchor));
+    expect(statusFilterMenu.style?.alignment, AlignmentDirectional.bottomEnd);
+    expect(statusFilterMenu.alignmentOffset, const Offset(-252, 0));
     await tester.tap(find.byTooltip('ត្រងតាមស្ថានភាព'));
     await tester.pumpAndSettle();
+    final statusIconRect = tester.getRect(find.byIcon(Icons.more_vert));
+    final statusItemRect = tester.getRect(statusOption('នៅវត្ត'));
+    expect(statusItemRect.top, greaterThan(statusIconRect.bottom));
+    expect(statusItemRect.right, lessThanOrEqualTo(statusIconRect.right + 1));
+    expect(
+      find.descendant(
+        of: statusOption('នៅវត្ត'),
+        matching: find.byIcon(Icons.circle_outlined),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(statusOption('នៅវត្ត'));
     await tester.pumpAndSettle();
     expect(find.byType(ListTile), findsOneWidget);
+    expect(
+      find.descendant(
+        of: statusOption('នៅវត្ត'),
+        matching: find.byIcon(Icons.check_circle),
+      ),
+      findsOneWidget,
+    );
+    expect(statusOption('មិននៅវត្ត'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('ត្រងតាមស្ថានភាព'));
-    await tester.pumpAndSettle();
     await tester.tap(statusOption('មិននៅវត្ត'));
     await tester.pumpAndSettle();
     expect(find.byType(ListTile), findsNWidgets(2));
+
+    await tester.tap(find.text('Monk 1'));
+    await tester.pumpAndSettle();
+    expect(statusOption('មិននៅវត្ត'), findsNothing);
+    expect(find.text('កែប្រែព្រះសង្ឃ'), findsNothing);
 
     final leaderState = AppState()
       ..leaders = [
         {'id': 1, 'name': 'Leader 1', 'status': 'អាចធ្វើបាន'},
         {'id': 2, 'name': 'Leader 2', 'status': 'មិនអាចធ្វើបាន'},
       ];
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
     await pumpManageScreen(
       tester,
       leaderState,
@@ -129,6 +192,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ListTile), findsOneWidget);
     expect(find.text('Leader 2'), findsOneWidget);
+  });
+
+  testWidgets('role filter aligns labels and hides unselected check icons',
+      (tester) async {
+    final state = stateWithOneMonk();
+
+    await pumpManageScreen(tester, state);
+    final roleFilterButtonFinder = find.byWidgetPredicate(
+      (widget) =>
+          widget is PopupMenuButton<String> &&
+          widget.tooltip == 'ត្រងតាមគណៈសង្ឃ តួនាទី ឬវស្សា',
+    );
+    final roleFilterButton = tester.widget<PopupMenuButton<String>>(
+      roleFilterButtonFinder,
+    );
+    expect(roleFilterButton.position, PopupMenuPosition.under);
+    expect(roleFilterButton.offset, const Offset(-12, 0));
+    await tester.tap(find.byTooltip('ត្រងតាមគណៈសង្ឃ តួនាទី ឬវស្សា'));
+    await tester.pumpAndSettle();
+
+    Finder roleOption(String value) => find.byWidgetPredicate(
+          (widget) => widget is PopupMenuItem<String> && widget.value == value,
+        );
+    expect(
+      find.descendant(
+        of: roleOption(''),
+        matching: find.byIcon(Icons.check_circle_outline),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: roleOption('ភិក្ខុ'),
+        matching: find.byIcon(Icons.check_circle_outline),
+      ),
+      findsNothing,
+    );
+    final selectedRow = tester.widget<Row>(
+      find.descendant(of: roleOption(''), matching: find.byType(Row)).first,
+    );
+    final unselectedRow = tester.widget<Row>(
+      find
+          .descendant(
+            of: roleOption('ភិក្ខុ'),
+            matching: find.byType(Row),
+          )
+          .first,
+    );
+    expect(selectedRow.children.first, isA<Icon>());
+    expect(unselectedRow.children.first, isA<SizedBox>());
+    expect((unselectedRow.children.first as SizedBox).width, 20);
+    expect((selectedRow.children[1] as SizedBox).width, 12);
+    expect((unselectedRow.children[1] as SizedBox).width, 12);
   });
 
   testWidgets('tapping a name opens the full-screen editor', (tester) async {

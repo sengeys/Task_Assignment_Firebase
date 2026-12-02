@@ -386,7 +386,11 @@ class _StatsScreenState extends State<StatsScreen> {
           'precept': 0,
         },
       );
-      attendance[entry.$2] = 1;
+      if (entry.$2 == 'direct') {
+        if (record['direct'] == 1) attendance['direct'] = 1;
+      } else {
+        attendance[entry.$2] = 1;
+      }
     }
     return merged.values.toList();
   }
@@ -625,6 +629,9 @@ class _StatsScreenState extends State<StatsScreen> {
               title: const Text('ស្ថិតិការទៅបុណ្យ'),
               actions: [
                 PopupMenuButton<String>(
+                  position: PopupMenuPosition.under,
+                  offset: const Offset(-12, 8),
+                  menuPadding: const EdgeInsets.symmetric(vertical: 2),
                   tooltip: 'ត្រងតាមតួនាទី',
                   icon: const Icon(Icons.filter_list),
                   onSelected: (value) => setState(
@@ -632,6 +639,11 @@ class _StatsScreenState extends State<StatsScreen> {
                   ),
                   itemBuilder: (context) => [
                     PopupMenuItem(
+                      height: 44,
+                      padding: const EdgeInsets.only(
+                        left: 12,
+                        right: 12,
+                      ),
                       value: '',
                       child: _roleFilterMenuItem(
                         label: 'ទាំងអស់',
@@ -641,6 +653,11 @@ class _StatsScreenState extends State<StatsScreen> {
                     ),
                     for (final role in filterRoles)
                       PopupMenuItem(
+                        height: 44,
+                        padding: const EdgeInsets.only(
+                          left: 12,
+                          right: 12,
+                        ),
                         value: role,
                         child: _roleFilterMenuItem(
                           label: _roleFilterName(role),
@@ -648,8 +665,17 @@ class _StatsScreenState extends State<StatsScreen> {
                           selected: roleFilter == role,
                         ),
                       ),
-                    const PopupMenuDivider(),
+                    const PopupMenuDivider(
+                      height: 8,
+                      indent: 12,
+                      endIndent: 12,
+                    ),
                     PopupMenuItem(
+                      height: 44,
+                      padding: const EdgeInsets.only(
+                        left: 12,
+                        right: 12,
+                      ),
                       value: _vassaFilter,
                       child: _roleFilterMenuItem(
                         label: 'វស្សា',
@@ -659,53 +685,107 @@ class _StatsScreenState extends State<StatsScreen> {
                     ),
                   ],
                 ),
-                PopupMenuButton<String>(
-                  tooltip: 'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
-                  icon: const Icon(Icons.more_vert),
-                  padding: const EdgeInsets.only(left: 8, right: 8),
-                  onSelected: _toggleFestivalVisibility,
-                  itemBuilder: (context) {
-                    final history = context.read<AppState>().history;
-                    final titles = _festivalTitles(history);
-                    final dateRange = range;
-                    final countsByTitle = <String, int>{};
-                    for (final record in history) {
-                      if (!_withinRange(record['task_date'], dateRange)) {
-                        continue;
+                IconTheme(
+                  data: const IconThemeData(size: 20),
+                  child: PopupMenuButton<String>(
+                    tooltip: 'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
+                    icon: const Icon(Icons.more_vert),
+                    iconSize: 24,
+                    position: PopupMenuPosition.under,
+                    offset: const Offset(-12, 8),
+                    menuPadding: const EdgeInsets.symmetric(vertical: 2),
+                    onSelected: _toggleFestivalVisibility,
+                    itemBuilder: (context) {
+                      final history = context.read<AppState>().history;
+                      final titles = _festivalTitles(history);
+                      final dateRange = range;
+                      final countsByTitle = <String, int>{};
+                      for (final record in history) {
+                        if (!_withinRange(record['task_date'], dateRange)) {
+                          continue;
+                        }
+                        final title = (record['title'] ?? '').toString().trim();
+                        if (title.isNotEmpty) {
+                          countsByTitle[title] =
+                              (countsByTitle[title] ?? 0) + 1;
+                        }
                       }
-                      final title = (record['title'] ?? '').toString().trim();
-                      if (title.isNotEmpty) {
-                        countsByTitle[title] = (countsByTitle[title] ?? 0) + 1;
-                      }
-                    }
-                    return <PopupMenuEntry<String>>[
-                      const PopupMenuItem<String>(
-                        enabled: false,
-                        child: Text(
-                          'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      if (titles.isEmpty)
-                        const PopupMenuItem<String>(
+                      return <PopupMenuEntry<String>>[
+                        PopupMenuItem<String>(
+                          height: 44,
+                          padding: const EdgeInsets.only(
+                            left: 12,
+                          ),
                           enabled: false,
-                          child: Text('មិនទាន់មានឈ្មោះបុណ្យក្នុងប្រវត្តិ'),
-                        )
-                      else
-                        for (final title in titles)
-                          CheckedPopupMenuItem<String>(
-                            value: title,
-                            checked: !_hiddenFestivalTitles.contains(title),
-                            child: Row(
-                              children: [
-                                Expanded(child: Text(title)),
-                                const SizedBox(width: 16),
-                                Text('(${kh(countsByTitle[title] ?? 0)})'),
-                              ],
+                          child: Text(
+                            'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
+                            style: TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimaryContainer,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
-                    ];
-                  },
+                        ),
+                        const PopupMenuDivider(
+                          height: 8,
+                          indent: 12,
+                          endIndent: 12,
+                        ),
+                        if (titles.isEmpty)
+                          const PopupMenuItem<String>(
+                            height: 44,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            enabled: false,
+                            child: Text('មិនទាន់មានឈ្មោះបុណ្យក្នុងប្រវត្តិ'),
+                          )
+                        else
+                          for (final title in titles)
+                            PopupMenuItem<String>(
+                              value: title,
+                              height: 50,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 2,
+                              ),
+                              child: Semantics(
+                                checked: !_hiddenFestivalTitles.contains(title),
+                                child: Row(
+                                  children: [
+                                    if (!_hiddenFestivalTitles.contains(title))
+                                      Icon(
+                                        Icons.check_circle,
+                                        size: 20,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      )
+                                    else
+                                      Icon(
+                                        Icons.circle_outlined,
+                                        size: 20,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      ),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: Text(title)),
+                                    Text('(${kh(countsByTitle[title] ?? 0)})',
+                                        style: TextStyle(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary,
+                                        )),
+                                  ],
+                                ),
+                              ),
+                            ),
+                      ];
+                    },
+                  ),
                 ),
               ],
             ),
