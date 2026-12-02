@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+void unfocusOnTapOutside(PointerDownEvent _) {
+  FocusManager.instance.primaryFocus?.unfocus();
+}
+
 const _dropdownMenuDefaultHorizontalInset = 16.0;
 
 const appInputTextStyle = TextStyle(

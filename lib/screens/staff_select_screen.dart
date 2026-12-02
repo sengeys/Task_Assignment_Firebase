@@ -59,6 +59,7 @@ class _StaffSelectScreenState extends State<StaffSelectScreen> {
             ? TextField(
                 autofocus: true,
                 style: appInputTextStyle,
+                onTapOutside: unfocusOnTapOutside,
                 decoration: const InputDecoration(
                   filled: false,
                   contentPadding: EdgeInsets.zero,

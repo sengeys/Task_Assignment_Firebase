@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as timezone_data;
 import 'package:timezone/timezone.dart' as timezone;
@@ -286,22 +287,21 @@ class NotificationService {
     if (ReminderPreset.defaults.any((preset) => preset.id == id)) {
       throw ArgumentError('Built-in reminder presets cannot be deleted');
     }
-    await Db.updateWhere(
+    await Db.updateMatching(
       'templates',
-      (record) =>
-          record['reminder_preset_id'] == id && record['is_temporary'] == 1,
-      {'reminder_preset_id': 'evening'},
+      'reminder_preset_id',
+      id,
+      (record) => switch (record['is_temporary']) {
+        1 => {'reminder_preset_id': 'evening'},
+        0 => {'reminder_preset_id': null},
+        _ => null,
+      },
     );
-    await Db.updateWhere(
-      'templates',
-      (record) =>
-          record['reminder_preset_id'] == id && record['is_temporary'] == 0,
-      {'reminder_preset_id': null},
-    );
-    await Db.updateWhere(
+    await Db.updateMatching(
       'task_history',
-      (record) => record['reminder_preset_id'] == id,
-      {'reminder_preset_id': null},
+      'reminder_preset_id',
+      id,
+      (_) => {'reminder_preset_id': null},
     );
     final presets = await loadReminderPresets();
     await saveReminderPresets(
@@ -392,7 +392,8 @@ class NotificationService {
 
     final now = DateTime.now();
     final presets = await loadReminderPresets();
-    final history = await Db.all('task_history');
+    final today = DateFormat('yyyy-MM-dd').format(now);
+    final history = await Db.allFromDate('task_history', today);
     for (final item in history) {
       final date = DateTime.tryParse((item['task_date'] ?? '').toString());
       final startMin = item['start_min'];
@@ -443,7 +444,7 @@ class NotificationService {
       );
     }
 
-    final templates = await Db.all('templates');
+    final templates = await Db.allFromDate('templates', today);
     for (final item in templates) {
       final id = item['id'];
       final date = DateTime.tryParse((item['task_date'] ?? '').toString());

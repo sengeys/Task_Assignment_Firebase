@@ -117,6 +117,26 @@ class Db {
     return _decodeRecords(snapshot, orderBy: orderBy);
   }
 
+  static Future<List<Map<String, dynamic>>> allFromDate(
+    String table,
+    String date,
+  ) async {
+    final snapshot = await _collection(table)
+        .where('task_date', isGreaterThanOrEqualTo: date)
+        .get();
+    return _decodeRecords(snapshot);
+  }
+
+  static Future<List<Map<String, dynamic>>> forHistory(
+    String table,
+    int historyId,
+  ) async {
+    final snapshot = await _collection(table)
+        .where('history_id', isEqualTo: historyId)
+        .get();
+    return _decodeRecords(snapshot);
+  }
+
   static Stream<List<Map<String, dynamic>>> watchAll(String table) =>
       _collection(table).snapshots().map(_decodeRecords);
 
@@ -179,18 +199,23 @@ class Db {
     );
   }
 
-  static Future<void> updateWhere(
+  static Future<void> updateMatching(
     String table,
-    bool Function(Map<String, dynamic>) predicate,
-    Map<String, Object?> values,
+    String field,
+    Object? value,
+    Map<String, Object?>? Function(Map<String, dynamic>) valuesForRecord,
   ) async {
-    final records = (await all(table)).where(predicate);
+    final snapshot =
+        await _collection(table).where(field, isEqualTo: value).get();
     final operations = <void Function(WriteBatch)>[];
-    for (final record in records) {
-      final id = record['id'];
+    for (final document in snapshot.docs) {
+      final record = document.data();
+      record['id'] ??= int.tryParse(document.id) ?? document.id;
+      final values = valuesForRecord(record);
+      if (values == null) continue;
       operations.add((batch) => batch.set(
-            _collection(table).doc(_documentId(id)),
-            {...values, 'id': id},
+            _collection(table).doc(document.id),
+            {...values, 'id': record['id']},
             SetOptions(merge: true),
           ));
     }
@@ -214,24 +239,30 @@ class Db {
 
   static Future<void> deleteHistories(Iterable<int> ids) async {
     final historyIds = ids.toSet();
+    if (historyIds.isEmpty) return;
     final operations = <void Function(WriteBatch)>[];
     for (final table in [
       'task_staff',
       'task_preachers',
       'task_precept_givers',
-      'task_history',
     ]) {
-      final records = await all(table);
-      for (final record in records) {
-        final shouldDelete = table == 'task_history'
-            ? historyIds.contains(record['id'])
-            : historyIds.contains(record['history_id']);
-        if (shouldDelete) {
+      final idsList = historyIds.toList();
+      for (var start = 0; start < idsList.length; start += 30) {
+        final historyIdBatch = idsList.skip(start).take(30).toList();
+        final records = await _collection(table)
+            .where('history_id', whereIn: historyIdBatch)
+            .get();
+        for (final record in records.docs) {
           operations.add((batch) => batch.delete(
-                _collection(table).doc(_documentId(record['id'])),
+                _collection(table).doc(record.id),
               ));
         }
       }
+    }
+    for (final id in historyIds) {
+      operations.add(
+        (batch) => batch.delete(_collection('task_history').doc('$id')),
+      );
     }
     await _commitOperations(operations);
   }
@@ -254,10 +285,8 @@ class Db {
 
     if (editingId != null) {
       for (final table in childCollections) {
-        final children = await all(table);
-        for (final child in children.where(
-          (record) => record['history_id'] == historyId,
-        )) {
+        final children = await forHistory(table, historyId);
+        for (final child in children) {
           operations.add((batch) => batch.delete(
                 _collection(table).doc(_documentId(child['id'])),
               ));
@@ -282,12 +311,10 @@ class Db {
     }
 
     if (temporaryTemplateId != null) {
-      final templates = await all('templates');
-      final template = templates.where((record) =>
-          record['id'] == temporaryTemplateId &&
-          record['is_temporary'] == 1 &&
-          record['archived'] != 1);
-      if (template.isNotEmpty) {
+      final template =
+          await _collection('templates').doc('$temporaryTemplateId').get();
+      if (template.data()?['is_temporary'] == 1 &&
+          template.data()?['archived'] != 1) {
         operations.add((batch) => batch.set(
               _collection('templates').doc('$temporaryTemplateId'),
               {'id': temporaryTemplateId, 'archived': 1},
@@ -318,6 +345,10 @@ class Db {
       final id = record['id'];
       if (id is! int) continue;
 
+      if (isManualVassaCountMode(record['vassa_mode'])) {
+        continue;
+      }
+
       final updatedAge = completedVassaCount(
         ordinationDate: record['ordination_date'],
         throughDate: today,
@@ -340,8 +371,9 @@ class Db {
       for (final record in staff) {
         final id = record['id'];
         if (id is! int || recalculatedIds.contains(id)) continue;
-        if (!shouldIncrementVassa(
+        if (!shouldIncrementVassaForRecord(
           status: record['status'],
+          vassaMode: record['vassa_mode'],
           ordinationDate: record['ordination_date'],
           vassaStartDate: vassaStartDate,
         )) {

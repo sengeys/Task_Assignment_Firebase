@@ -742,6 +742,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             child: TextField(
               controller: title,
               style: appInputTextStyle,
+              onTapOutside: unfocusOnTapOutside,
               decoration: const InputDecoration(
                 labelText: 'ឈ្មោះបុណ្យ',
                 hintText: 'ឧ. សង្ឃទាន...',
@@ -914,6 +915,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               minLines: 2,
               maxLines: null,
               style: appInputTextStyle,
+              onTapOutside: unfocusOnTapOutside,
               decoration: const InputDecoration(
                 labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
                 hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',

@@ -1,7 +1,14 @@
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_assignment/state/app_state.dart';
 
 void main() {
+  test('uses the loaded theme seed before asynchronous state loading', () {
+    final state = AppState(initialThemeSeed: Colors.deepOrange);
+
+    expect(state.themeSeed, Colors.deepOrange);
+  });
+
   test('divider grows with template title length', () {
     final state = AppState();
     state.title = 'ក';
@@ -37,6 +44,35 @@ void main() {
     expect(message, isNot(contains('(វិន័យធរ)')));
   });
 
+  test('message orders bhikkhus by vassa before samaneras', () {
+    final state = AppState()
+      ..title = 'សង្ឃទាន'
+      ..staff = [
+        {'id': 1, 'name': 'សាមណេរ១៨', 'role': 'សាមណេរ', 'age': 18},
+        {'id': 2, 'name': 'វិន័យធរ៨', 'role': 'វិន័យធរ', 'age': 8},
+        {'id': 3, 'name': 'ភិក្ខុ១២', 'role': 'ភិក្ខុ', 'age': 12},
+        {'id': 4, 'name': 'ចៅអធិការ១០', 'role': 'ចៅអធិការ', 'age': 10},
+        {'id': 5, 'name': 'សាមណេរ២', 'role': 'សាមណេរ', 'age': 2},
+        {'id': 6, 'name': 'លេខាធិការ៤', 'role': 'លេខាធិការ', 'age': 4},
+      ]
+      ..selected.addAll([1, 2, 3, 4, 5, 6]);
+
+    final names = state
+        .buildMessage()
+        .split('\n')
+        .where((line) => RegExp(r'^[០-៩]+\. ').hasMatch(line))
+        .toList();
+
+    expect(names, [
+      '១. ភិ. ភិក្ខុ១២',
+      '២. គ្រូ. ចៅអធិការ១០',
+      '៣. គ្រូ. វិន័យធរ៨',
+      '៤. គ្រូ. លេខាធិការ៤',
+      '៥. សា. សាមណេរ១៨',
+      '៦. សា. សាមណេរ២',
+    ]);
+  });
+
   test('message excludes monks and acharyas that are no longer eligible', () {
     final state = AppState()
       ..title = 'សង្ឃទាន'
@@ -56,6 +92,34 @@ void main() {
     expect(message, contains('ព្រះសង្ឃនៅវត្ត'));
     expect(message, isNot(contains('ព្រះសង្ឃទៅស្រុក')));
     expect(message, isNot(contains('អាចារ្យឈប់')));
+  });
+
+  test('conflict checks use the synced assignment records', () async {
+    final state = AppState()
+      ..staff = [
+        {'id': 1, 'name': 'ព្រះសង្ឃ១', 'status': 'នៅវត្ត'},
+      ]
+      ..selected.add(1)
+      ..date = DateTime(2026, 12, 1)
+      ..start = const TimeOfDay(hour: 9, minute: 0)
+      ..end = const TimeOfDay(hour: 10, minute: 0)
+      ..history = [
+        {
+          'id': 2,
+          'title': 'បុណ្យដែលមានស្រាប់',
+          'task_date': '2026-12-01',
+          'start_min': 540,
+          'end_min': 600,
+        },
+      ]
+      ..taskStaff = [
+        {'history_id': 2, 'staff_id': 1, 'staff_name': 'ព្រះសង្ឃ១'},
+      ];
+
+    final conflicts = await state.findConflicts();
+
+    expect(conflicts, hasLength(1));
+    expect(conflicts.single['title'], 'បុណ្យដែលមានស្រាប់');
   });
 
   test('message lists selected preachers below assigned monks', () {

@@ -14,6 +14,9 @@ import 'app_settings_screen.dart';
 import 'manage_screen.dart';
 import 'notification_inbox_screen.dart';
 import 'notification_settings_screen.dart';
+import 'documentation_screen.dart';
+import 'my_account_screen.dart';
+import 'about_screen.dart';
 import '../services/notification_service.dart';
 import '../widgets/dialogs.dart';
 import '../widgets/reminder_preset_picker.dart';
@@ -220,15 +223,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final theme = Theme.of(context);
+    final auth = FirebaseAuth.instance;
 
     Widget drawerItem({
       required IconData icon,
       required String title,
       String? subtitle,
+      Color? color,
       Icon? trailing,
       required VoidCallback onTap,
     }) {
       final borderRadius = BorderRadius.circular(12);
+      final itemColor = color ?? theme.colorScheme.primary;
       return Container(
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
@@ -245,7 +251,7 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               child: Row(
                 children: [
-                  Icon(icon, color: theme.colorScheme.primary),
+                  Icon(icon, color: itemColor),
                   const SizedBox(width: 16),
                   Expanded(
                     child: Column(
@@ -254,8 +260,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(
-                            color: Color(0xFF757575),
+                          style: TextStyle(
+                            color: color ?? const Color(0xFF757575),
                           ),
                         ),
                         if (subtitle != null) ...[
@@ -295,29 +301,63 @@ class _HomeScreenState extends State<HomeScreen> {
                   end: Alignment.bottomRight,
                 ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  CircleAvatar(
-                    radius: 25,
-                    backgroundColor: Theme.of(context).colorScheme.surface,
-                    child: Icon(
-                      Icons.person,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Profile',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
+              child: StreamBuilder<User?>(
+                stream: auth.userChanges(),
+                initialData: auth.currentUser,
+                builder: (context, snapshot) {
+                  final user = snapshot.data;
+                  final displayName = user?.displayName?.trim();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      CircleAvatar(
+                        radius: 25,
+                        backgroundColor: theme.colorScheme.surface,
+                        child: Icon(
+                          Icons.person_rounded,
+                          size: 30,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        displayName == null || displayName.isEmpty
+                            ? 'គណនីមិនមានឈ្មោះ'
+                            : displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (user?.email != null)
+                        Text(
+                          user!.email!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                    ],
+                  );
+                },
               ),
+            ),
+            drawerItem(
+              icon: Icons.account_circle_outlined,
+              title: 'គណនីរបស់ខ្ញុំ',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const MyAccountScreen(),
+                  ),
+                );
+              },
             ),
             drawerItem(
               icon: Icons.notifications_outlined,
@@ -334,7 +374,7 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
             drawerItem(
-              icon: Icons.palette_outlined,
+              icon: Icons.settings_outlined,
               title: 'ការកំណត់',
               trailing: const Icon(Icons.arrow_forward_ios, size: 18),
               onTap: () {
@@ -360,8 +400,35 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
             drawerItem(
+              icon: Icons.menu_book_rounded,
+              title: 'របៀបប្រើប្រាស់',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const DocumentationScreen(),
+                  ),
+                );
+              },
+            ),
+            drawerItem(
+              icon: Icons.info_outline,
+              title: 'អំពីយើង',
+              trailing: const Icon(Icons.arrow_forward_ios, size: 18),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AboutScreen()),
+                );
+              },
+            ),
+            drawerItem(
               icon: Icons.logout,
               title: 'ចាកចេញពីគណនី',
+              color: theme.colorScheme.error,
               onTap: () {
                 FirebaseAuth.instance.signOut();
               },

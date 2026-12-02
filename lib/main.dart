@@ -16,6 +16,12 @@ import 'screens/home_screen.dart';
 
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
+ThemeData _authTheme(Color themeSeed) => ThemeData(
+      colorScheme: ColorScheme.fromSeed(seedColor: themeSeed),
+      useMaterial3: true,
+      fontFamily: 'NotoSansKhmer',
+    );
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
@@ -32,19 +38,25 @@ Future<void> main() async {
     },
   );
 
-  runApp(const FirebaseAuthGate());
+  final themeSeed = await AppState.loadThemeSeed();
+  runApp(FirebaseAuthGate(themeSeed: themeSeed));
 }
 
 class FirebaseAuthGate extends StatelessWidget {
-  const FirebaseAuthGate({super.key});
+  const FirebaseAuthGate({required this.themeSeed, super.key});
+  final Color themeSeed;
 
   @override
   Widget build(BuildContext context) {
+    final theme = _authTheme(themeSeed);
+
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return MaterialApp(
+            theme: theme,
+            debugShowCheckedModeBanner: false,
             home: Scaffold(
               body:
                   Center(child: Text('Firebase Auth error: ${snapshot.error}')),
@@ -52,22 +64,66 @@ class FirebaseAuthGate extends StatelessWidget {
           );
         }
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const MaterialApp(
+          return MaterialApp(
+            theme: theme,
+            debugShowCheckedModeBanner: false,
             home: Scaffold(body: Center(child: CircularProgressIndicator())),
           );
         }
         final user = snapshot.data;
-        if (user == null) return const MaterialApp(home: SignInScreen());
-        return _AuthenticatedApp(user: user);
+        return FutureBuilder<Color>(
+          future: AppState.loadThemeSeed(),
+          builder: (context, themeSnapshot) {
+            if (themeSnapshot.hasError) {
+              return MaterialApp(
+                theme: theme,
+                debugShowCheckedModeBanner: false,
+                home: Scaffold(
+                  body: Center(
+                    child: Text(
+                      'មិនអាចអានពណ៌ Theme បានទេ៖ ${themeSnapshot.error}',
+                    ),
+                  ),
+                ),
+              );
+            }
+            if (!themeSnapshot.hasData) {
+              return MaterialApp(
+                theme: theme,
+                debugShowCheckedModeBanner: false,
+                home: const Scaffold(
+                  backgroundColor: Colors.white,
+                  body: Center(
+                    child: CircularProgressIndicator(color: Colors.grey),
+                  ),
+                ),
+              );
+            }
+
+            final currentThemeSeed = themeSnapshot.data!;
+            if (user == null) {
+              return MaterialApp(
+                theme: _authTheme(currentThemeSeed),
+                debugShowCheckedModeBanner: false,
+                home: const SignInScreen(),
+              );
+            }
+            return _AuthenticatedApp(
+              user: user,
+              themeSeed: currentThemeSeed,
+            );
+          },
+        );
       },
     );
   }
 }
 
 class _AuthenticatedApp extends StatefulWidget {
-  const _AuthenticatedApp({required this.user});
+  const _AuthenticatedApp({required this.user, required this.themeSeed});
 
   final User user;
+  final Color themeSeed;
 
   @override
   State<_AuthenticatedApp> createState() => _AuthenticatedAppState();
@@ -94,6 +150,8 @@ class _AuthenticatedAppState extends State<_AuthenticatedApp> {
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return MaterialApp(
+            theme: _authTheme(widget.themeSeed),
+            debugShowCheckedModeBanner: false,
             home: Scaffold(
               body: Center(
                 child: Padding(
@@ -118,13 +176,15 @@ class _AuthenticatedAppState extends State<_AuthenticatedApp> {
           );
         }
         if (snapshot.connectionState != ConnectionState.done) {
-          return const MaterialApp(
+          return MaterialApp(
+            theme: _authTheme(widget.themeSeed),
+            debugShowCheckedModeBanner: false,
             home: Scaffold(body: Center(child: CircularProgressIndicator())),
           );
         }
         return ChangeNotifierProvider<AppState>(
           create: (_) {
-            final state = AppState();
+            final state = AppState(initialThemeSeed: widget.themeSeed);
             state.load();
             return state;
           },

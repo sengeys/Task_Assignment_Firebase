@@ -23,6 +23,13 @@ class DetailsScreen extends StatelessWidget {
     final s = context.watch<AppState>();
     final eligibleLeaders =
         s.leaders.where((leader) => canAttendAsLeader(leader['status']));
+    final festivalTitles = <String>{
+      for (final record in [...s.history, ...s.templates])
+        if ((record['title'] ?? '').toString().trim().isNotEmpty)
+          (record['title'] ?? '').toString().trim(),
+      if (s.title.trim().isNotEmpty) s.title.trim(),
+    }.toList()
+      ..sort();
     return Scaffold(
       appBar: AppBar(
         title: const Text('ពេលវេលា និង ទីតាំង'),
@@ -106,17 +113,52 @@ class DetailsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          AppInputFocusGlow(
-            child: TextFormField(
-              initialValue: s.title,
-              style: appInputTextStyle,
-              decoration: const InputDecoration(
-                labelText: 'ឈ្មោះបុណ្យ',
-                hintText: 'ឧ. សង្ឃទាន...',
-                border: OutlineInputBorder(),
+          Row(
+            children: [
+              Expanded(
+                child: AppDropdownButtonFormField<String>(
+                  key: ValueKey(s.title),
+                  initialValue:
+                      festivalTitles.contains(s.title) ? s.title : null,
+                  isExpanded: true,
+                  hint: const Text('ជ្រើសរើសឈ្មោះបុណ្យ...'),
+                  decoration: const InputDecoration(
+                    labelText: 'ឈ្មោះបុណ្យ',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final title in festivalTitles)
+                      DropdownMenuItem<String>(
+                        value: title,
+                        child: Text(title),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) s.update(() => s.title = value);
+                  },
+                ),
               ),
-              onChanged: (v) => s.title = v,
-            ),
+              const SizedBox(width: 12),
+              IconButton(
+                padding: const EdgeInsets.all(14),
+                style: IconButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: Colors.grey.shade400),
+                  ),
+                  backgroundColor: Color.lerp(
+                      Theme.of(context).primaryColor, Colors.white, 1),
+                  foregroundColor: Colors.grey.shade600,
+                ),
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: 'បន្ថែមឈ្មោះបុណ្យថ្មី',
+                onPressed: () async {
+                  final title = await askText(context, 'ឈ្មោះបុណ្យថ្មី');
+                  if (title == null || title.isEmpty) return;
+                  s.update(() => s.title = title);
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           ListTile(
@@ -249,6 +291,7 @@ class DetailsScreen extends StatelessWidget {
               minLines: 2,
               maxLines: null,
               style: appInputTextStyle,
+              onTapOutside: unfocusOnTapOutside,
               decoration: const InputDecoration(
                 labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
                 hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',

@@ -62,6 +62,39 @@ void main() {
       );
     });
 
+    test('increments manually entered Vassa counts without an ordination date',
+        () {
+      expect(
+        shouldIncrementVassa(
+          status: 'នៅវត្ត',
+          ordinationDate: null,
+          vassaStartDate: startDate,
+        ),
+        isTrue,
+      );
+    });
+
+    test('manual Vassa mode ignores the preserved ordination date', () {
+      expect(
+        shouldIncrementVassaForRecord(
+          status: 'នៅវត្ត',
+          vassaMode: vassaCountMode,
+          ordinationDate: '2026-07-02',
+          vassaStartDate: startDate,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldIncrementVassaForRecord(
+          status: 'នៅវត្ត',
+          vassaMode: vassaOrdinationDateMode,
+          ordinationDate: '2026-07-02',
+          vassaStartDate: startDate,
+        ),
+        isFalse,
+      );
+    });
+
     test(
         'does not count people ordained after Vassa starts or excluded statuses',
         () {
@@ -120,6 +153,57 @@ void main() {
         throughDate: DateTime(2026, 11, 28),
       ),
       1,
+    );
+  });
+
+  test('manual Vassa count sets an ordination year and preserves month/day',
+      () {
+    final today = DateTime(2026, 12, 2);
+    for (final existingDate in [
+      DateTime(2000, 5, 17),
+      DateTime(2000, 10, 20),
+    ]) {
+      final result = ordinationDateForVassaCount(
+        vassaCount: 5,
+        throughDate: today,
+        existingDate: existingDate,
+      );
+
+      expect(result, isNotNull);
+      expect(result!.month, existingDate.month);
+      expect(result.day, existingDate.day);
+      expect(
+        completedVassaCount(ordinationDate: result, throughDate: today),
+        5,
+      );
+    }
+  });
+
+  test('manual Vassa count uses Asuja date when no date exists', () {
+    final today = DateTime(2026, 12, 2);
+    final result = ordinationDateForVassaCount(
+      vassaCount: 5,
+      throughDate: today,
+    );
+
+    expect(result, isNotNull);
+    final date = result!;
+    expect(date, vassaIncrementDateForYear(date.year));
+    expect(completedVassaCount(ordinationDate: date, throughDate: today), 5);
+  });
+
+  test('manual Vassa count accounts for this year increment not yet reached',
+      () {
+    final today = DateTime(2026, 9, 1);
+    final result = ordinationDateForVassaCount(
+      vassaCount: 5,
+      throughDate: today,
+    );
+
+    expect(result, isNotNull);
+    expect(
+      completedVassaCount(ordinationDate: result, throughDate: today),
+      5,
     );
   });
 }

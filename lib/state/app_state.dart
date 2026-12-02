@@ -15,6 +15,23 @@ import '../data/db.dart';
 import '../services/notification_service.dart';
 
 class AppState extends ChangeNotifier {
+  AppState({Color? initialThemeSeed}) {
+    final initialThemeIndex =
+        initialThemeSeed == null ? -1 : themeSeeds.indexOf(initialThemeSeed);
+    if (initialThemeIndex >= 0) _themeSeedIndex = initialThemeIndex;
+  }
+
+  static const _databaseTables = [
+    'staff',
+    'leaders',
+    'templates',
+    'places',
+    'task_history',
+    'task_staff',
+    'task_preachers',
+    'task_precept_givers',
+  ];
+
   static const themeSeeds = <Color>[
     Colors.teal,
     Colors.blue,
@@ -26,17 +43,34 @@ class AppState extends ChangeNotifier {
   SharedPreferencesAsync get _preferences => SharedPreferencesAsync();
   final List<StreamSubscription<List<Map<String, dynamic>>>>
       _databaseSubscriptions = [];
+  final Set<String> _receivedInitialSnapshots = {};
+  Completer<void> _initialDataLoaded = Completer<void>();
   int _themeSeedIndex = 0;
   bool _databaseSyncStarted = false;
   bool _disposed = false;
+  Future<void>? _loadFuture;
 
   Color get themeSeed => themeSeeds[_themeSeedIndex];
+
+  static Future<Color> loadThemeSeed() async {
+    final savedThemeIndex =
+        await SharedPreferencesAsync().getInt(_themeSeedKey);
+    if (savedThemeIndex == null ||
+        savedThemeIndex < 0 ||
+        savedThemeIndex >= themeSeeds.length) {
+      return themeSeeds.first;
+    }
+    return themeSeeds[savedThemeIndex];
+  }
 
   List<Map<String, dynamic>> staff = [],
       leaders = [],
       templates = [],
       places = [],
-      history = [];
+      history = [],
+      taskStaff = [],
+      taskPreachers = [],
+      taskPreceptGivers = [];
 
   // current task draft
   Map<String, dynamic>? template;
@@ -56,37 +90,29 @@ class AppState extends ChangeNotifier {
   String? place;
   String? reminderPresetId;
 
-  Future<void> load() async {
+  Future<void> load() {
+    // Reuse live subscriptions instead of fetching the collections again.
+    if (_databaseSyncStarted) return _loadFuture ?? Future<void>.value();
+    return _loadFuture ??= _loadInitialData();
+  }
+
+  Future<void> _loadInitialData() async {
     try {
-      final savedThemeIndex = await _preferences.getInt(_themeSeedKey);
-      if (savedThemeIndex != null &&
-          savedThemeIndex >= 0 &&
-          savedThemeIndex < themeSeeds.length) {
-        _themeSeedIndex = savedThemeIndex;
-      }
+      _themeSeedIndex = themeSeeds.indexOf(await loadThemeSeed());
       await Db.applyAnnualVassaUpdate();
-      final loaded = await Future.wait([
-        Db.all('staff'),
-        Db.all('leaders'),
-        Db.all('templates'),
-        Db.all('places'),
-        Db.all('task_history'),
-        Db.all('task_staff'),
-        Db.all('task_preachers'),
-        Db.all('task_precept_givers'),
-        Db.all('app_meta'),
-      ]);
       if (_disposed) return;
-      staff = List.of(loaded[0])..sort(compareStaff);
-      leaders = loaded[1];
-      templates = loaded[2];
-      places = loaded[3];
-      history = _sortHistory(loaded[4]);
-      _startDatabaseSync();
+      await _startDatabaseSync();
       notifyListeners();
     } catch (error) {
       Db.reportError(error);
+    } finally {
+      if (!_databaseSyncStarted) _loadFuture = null;
     }
+  }
+
+  Future<void> _waitForInitialLoad() async {
+    final pendingLoad = _loadFuture;
+    if (pendingLoad != null) await pendingLoad;
   }
 
   List<Map<String, dynamic>> _sortHistory(
@@ -110,52 +136,71 @@ class AppState extends ChangeNotifier {
     return left.compareTo(right);
   }
 
-  void _startDatabaseSync() {
-    if (_databaseSyncStarted) return;
+  Future<void> _startDatabaseSync() async {
+    if (_databaseSyncStarted) return _initialDataLoaded.future;
     _databaseSyncStarted = true;
-    for (final table in [
-      'staff',
-      'leaders',
-      'templates',
-      'places',
-      'task_history',
-      'task_staff',
-      'task_preachers',
-      'task_precept_givers',
-    ]) {
-      _databaseSubscriptions.add(
-        Db.watchAll(table).listen(
-          (records) {
-            if (_disposed) return;
-            switch (table) {
-              case 'staff':
-                staff = List.of(records)..sort(compareStaff);
-              case 'leaders':
-                leaders = records;
-              case 'templates':
-                templates = records;
-              case 'places':
-                places = records;
-              case 'task_history':
-                history = _sortHistory(records);
-              case 'task_staff':
-              case 'task_preachers':
-              case 'task_precept_givers':
-                break;
-            }
-            notifyListeners();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            Db.reportError(error);
-          },
-        ),
-      );
+    try {
+      for (final table in _databaseTables) {
+        _databaseSubscriptions.add(
+          Db.watchAll(table).listen(
+            (records) {
+              if (_disposed) return;
+              switch (table) {
+                case 'staff':
+                  staff = List.of(records)..sort(compareStaff);
+                case 'leaders':
+                  leaders = records;
+                case 'templates':
+                  templates = records;
+                case 'places':
+                  places = records;
+                case 'task_history':
+                  history = _sortHistory(records);
+                case 'task_staff':
+                  taskStaff = records;
+                case 'task_preachers':
+                  taskPreachers = records;
+                case 'task_precept_givers':
+                  taskPreceptGivers = records;
+              }
+              _receivedInitialSnapshots.add(table);
+              if (_receivedInitialSnapshots.length == _databaseTables.length &&
+                  !_initialDataLoaded.isCompleted) {
+                _initialDataLoaded.complete();
+              }
+              notifyListeners();
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (_initialDataLoaded.isCompleted) {
+                Db.reportError(error);
+              } else {
+                _initialDataLoaded.completeError(error, stackTrace);
+              }
+            },
+          ),
+        );
+      }
+      await _initialDataLoaded.future;
+    } catch (_) {
+      _databaseSyncStarted = false;
+      for (final subscription in _databaseSubscriptions) {
+        unawaited(subscription.cancel());
+      }
+      _databaseSubscriptions.clear();
+      _receivedInitialSnapshots.clear();
+      _initialDataLoaded = Completer<void>();
+      rethrow;
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    if (_databaseSyncStarted && !_initialDataLoaded.isCompleted) {
+      _initialDataLoaded.completeError(
+        StateError('App state disposed before initial data loaded.'),
+      );
+    }
     for (final subscription in _databaseSubscriptions) {
       unawaited(subscription.cancel());
     }
@@ -175,17 +220,12 @@ class AppState extends ChangeNotifier {
 
   /// ផ្ទុកទិន្នន័យការចាត់តាំងចាស់ ចូលក្នុង Form ដើម្បីកែប្រែ
   Future<void> startEdit(Map<String, dynamic> h) async {
-    final historyId = h['id'];
-    final rows = (await Db.all('task_staff'))
-        .where((row) => row['history_id'] == historyId)
-        .toList();
-    final preacherRows = (await Db.all('task_preachers'))
-        .where((row) => row['history_id'] == historyId)
-        .toList();
-    final preceptGiverRows = (await Db.all('task_precept_givers'))
-        .where((row) => row['history_id'] == historyId)
-        .toList();
-    editingId = h['id'] as int;
+    final historyId = h['id'] as int;
+    final rows = await Db.forHistory('task_staff', historyId);
+    final preacherRows = await Db.forHistory('task_preachers', historyId);
+    final preceptGiverRows =
+        await Db.forHistory('task_precept_givers', historyId);
+    editingId = historyId;
     template = null;
     title = (h['title'] ?? '').toString();
     note = (h['note'] ?? '').toString();
@@ -294,7 +334,7 @@ class AppState extends ChangeNotifier {
       'task_date': DateFormat('yyyy-MM-dd').format(date),
       'reminder_preset_id': reminderPresetId,
     });
-    await load();
+    await _waitForInitialLoad();
   }
 
   List<String> get roles {
@@ -410,7 +450,7 @@ class AppState extends ChangeNotifier {
   }
 
   String buildMessage() {
-    final selectedStaff = _eligibleSelectedStaff;
+    final selectedStaff = _eligibleSelectedStaff..sort(compareStaffByVassa);
     final names = selectedStaff.map((s) => s['name'] as String).toList();
     final b = StringBuffer()
       ..writeln('᯽⋆⊱ $title ${kh(_eligibleAttendees.length)} អង្គ ⊰⋆᯽')
@@ -430,15 +470,17 @@ class AppState extends ChangeNotifier {
     }
 
     if (preachDharma && selectedPreachers.isNotEmpty) {
-      final preacherNames = selectedPreachers
+      final preacherNames = selectedPreachers..sort(compareStaffByVassa);
+      final formattedPreacherNames = preacherNames
           .map((x) => formatStaffName(x, includeRole: false))
           .join(' និង ');
       b
-        ..writeln('👏 សម្ដែងធម្មទេសនាដោយ ៖ $preacherNames')
+        ..writeln('👏 សម្ដែងធម្មទេសនាដោយ ៖ $formattedPreacherNames')
         ..writeln();
     }
     if (preceptsType != null && selectedPreceptGivers.isNotEmpty) {
-      final preceptsNames = selectedPreceptGivers
+      final preceptGivers = selectedPreceptGivers..sort(compareStaffByVassa);
+      final preceptsNames = preceptGivers
           .map((x) => formatStaffName(x, includeRole: false))
           .join(' និង ');
       final preceptsLabel = switch (preceptsType) {
@@ -491,14 +533,11 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    await _waitForInitialLoad();
     final histories = {
-      for (final record in await Db.all('task_history')) record['id']: record,
+      for (final record in history) record['id']: record,
     };
-    final assignments = [
-      ...await Db.all('task_staff'),
-      ...await Db.all('task_preachers'),
-      ...await Db.all('task_precept_givers'),
-    ];
+    final assignments = [...taskStaff, ...taskPreachers, ...taskPreceptGivers];
     busyStaffIds = assignments
         .where((record) {
           final history = histories[record['history_id']];
@@ -518,9 +557,10 @@ class AppState extends ChangeNotifier {
 
   Future<List<Map<String, dynamic>>> findLeaderConflicts() async {
     if (leaderId == null || start == null || end == null) return [];
+    await _waitForInitialLoad();
     final name = leaderName;
     if (name == null) return [];
-    return (await Db.all('task_history'))
+    return history
         .where((record) {
           final storedLeaderId = record['leader_id'];
           final leaderMatches = storedLeaderId == leaderId ||
@@ -543,21 +583,20 @@ class AppState extends ChangeNotifier {
 
   /// រកព្រះសង្ឃដែលបានជ្រើស ដែលមានបុណ្យផ្សេងជាន់ម៉ោងនៅថ្ងៃដូចគ្នា
   Future<List<Map<String, dynamic>>> findConflicts() async {
+    if (start == null || end == null) return [];
+    await _waitForInitialLoad();
     final ids = <int>{
       ..._eligibleSelectedStaff.map((x) => x['id']).whereType<int>(),
       ...selectedPreachers.map((x) => x['id']).whereType<int>(),
       ...selectedPreceptGivers.map((x) => x['id']).whereType<int>(),
     }.toList();
     if (start == null || end == null || ids.isEmpty) return [];
-    final histories = {
-      for (final record in await Db.all('task_history')) record['id']: record,
-    };
+    final histories = {for (final record in history) record['id']: record};
     final attendance = <String, Map<String, dynamic>>{};
     for (final entry in [
-      for (final record in await Db.all('task_staff')) (record, 'direct'),
-      for (final record in await Db.all('task_preachers')) (record, 'sermon'),
-      for (final record in await Db.all('task_precept_givers'))
-        (record, 'precept'),
+      for (final record in taskStaff) (record, 'direct'),
+      for (final record in taskPreachers) (record, 'sermon'),
+      for (final record in taskPreceptGivers) (record, 'precept'),
     ]) {
       final record = entry.$1;
       final staffId = record['staff_id'];

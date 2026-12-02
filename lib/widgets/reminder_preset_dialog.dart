@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/input_styles.dart';
 import '../models/reminder_preset.dart';
 
 Future<ReminderPreset?> showReminderPresetEditor(
@@ -30,6 +31,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
               TextField(
                 controller: nameController,
                 autofocus: true,
+                onTapOutside: unfocusOnTapOutside,
                 decoration: const InputDecoration(
                   labelText: 'ឈ្មោះការរំលឹក',
                   border: OutlineInputBorder(),
@@ -58,6 +60,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
                 TextField(
                   controller: minutesController,
                   keyboardType: TextInputType.number,
+                  onTapOutside: unfocusOnTapOutside,
                   decoration: const InputDecoration(
                     labelText: 'ចំនួននាទីមុនម៉ោងចាប់ផ្ដើម',
                     border: OutlineInputBorder(),
@@ -67,6 +70,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
                 TextField(
                   controller: daysController,
                   keyboardType: TextInputType.number,
+                  onTapOutside: unfocusOnTapOutside,
                   decoration: const InputDecoration(
                     labelText: 'ចំនួនថ្ងៃមុនកម្មវិធី',
                     border: OutlineInputBorder(),
