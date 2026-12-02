@@ -20,4 +20,28 @@ void main() {
     expect(canAttendWithMonks(null), isTrue);
     expect(canAttendAsLeader(null), isTrue);
   });
+
+  test('former monks appear in stats only for months they attended', () {
+    for (final status in [
+      'លាចាកសិក្ខាបទ',
+      'បានចេញពីវត្តហើយ',
+      'បានចាកចេញពីវត្ត',
+    ]) {
+      expect(
+        shouldIncludeMonkInStats(status: status, attendanceCount: 0),
+        isFalse,
+        reason: status,
+      );
+      expect(
+        shouldIncludeMonkInStats(status: status, attendanceCount: 1),
+        isTrue,
+        reason: status,
+      );
+    }
+
+    expect(
+      shouldIncludeMonkInStats(status: 'នៅវត្ត', attendanceCount: 0),
+      isTrue,
+    );
+  });
 }

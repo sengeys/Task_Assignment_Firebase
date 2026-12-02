@@ -1,4 +1,5 @@
 import 'khmer_lunar_data.dart';
+import 'statuses.dart';
 
 const vassaCountMode = 'count';
 const vassaOrdinationDateMode = 'ordination_date';
@@ -131,9 +132,8 @@ DateTime? ordinationDateForVassaCount({
   final currentIncrementDate = vassaIncrementDateForYear(today.year);
   if (currentStartDate == null || currentIncrementDate == null) return null;
 
-  final lastIncrementYear = today.isBefore(currentIncrementDate)
-      ? today.year - 1
-      : today.year;
+  final lastIncrementYear =
+      today.isBefore(currentIncrementDate) ? today.year - 1 : today.year;
   final firstEligibleYear = lastIncrementYear - vassaCount + 1;
   final sourceDate = existingDate ?? currentIncrementDate;
 
@@ -198,13 +198,10 @@ bool shouldIncrementVassaForRecord({
 }) =>
     shouldIncrementVassa(
       status: status,
-      ordinationDate:
-          isManualVassaCountMode(vassaMode) ? null : ordinationDate,
+      ordinationDate: isManualVassaCountMode(vassaMode) ? null : ordinationDate,
       vassaStartDate: vassaStartDate,
     );
 
 bool isVassaExcludedStatus(Object? status) {
-  final normalizedStatus = (status ?? '').toString().trim();
-  return normalizedStatus == 'លាចាកសិក្ខាបទ' ||
-      normalizedStatus == 'បានចេញពីវត្តហើយ';
+  return isFormerMonkStatus(status);
 }

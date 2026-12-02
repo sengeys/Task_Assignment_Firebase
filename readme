@@ -17,7 +17,7 @@ flutter build apk --release --build-name=1.0.0 --build-number=1
 if ($LASTEXITCODE -eq 0) {
   Rename-Item `
     -Path "build\app\outputs\flutter-apk\app-release.apk" `
-    -NewName "tasking-v1.0.0-1-release.apk"
+    -NewName "tasking-v1.0.0-2-release.apk"
 }
 
 flutter run --release (ios)

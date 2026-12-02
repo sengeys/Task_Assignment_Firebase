@@ -10,6 +10,7 @@ import 'package:syncfusion_flutter_charts/charts.dart';
 import '../core/khmer.dart';
 import '../core/roles.dart';
 import '../core/staff_avatar_color.dart';
+import '../core/statuses.dart';
 import '../state/app_state.dart';
 
 // ---------------- Statistics ----------------
@@ -316,6 +317,12 @@ class _StatsScreenState extends State<StatsScreen> {
           continue;
         }
         final counts = countsByStaff[person['id']] ?? emptyCounts();
+        if (!shouldIncludeMonkInStats(
+          status: person['status'],
+          attendanceCount: counts['c']!,
+        )) {
+          continue;
+        }
         data.add({
           'id': person['id'],
           'name': person['name'],
